@@ -607,13 +607,13 @@ class SettingsPage(tk.Frame):
             room_dir = make_room_directory(
                 Path(root_text),
                 room_id="660000",
-                streamer="虎牙主播",
+                streamer="主播昵称",
                 template=folder_template,
             )
             path = make_segment_path(
                 room_dir,
                 room_id="660000",
-                streamer="虎牙主播",
+                streamer="主播昵称",
                 title="直播标题示例",
                 start=datetime(2026, 1, 2, 3, 4, 5),
                 part=1,

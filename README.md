@@ -43,7 +43,7 @@
 
 ### 使用发布包
 
-1. 解压 `StreamPick-1.3.2-win64.zip`，双击 `StreamPick.exe`。
+1. 解压 `StreamPick-1.3.3-win64.zip`，双击 `StreamPick.exe`。
 2. 确保系统中有 FFmpeg：
    - 程序会自动在 `PATH`、程序目录、WinGet、Chocolatey、Scoop 等位置查找 `ffmpeg.exe`；
    - 也可以把 `ffmpeg.exe` 放在 `StreamPick.exe` 同目录，或下载 [FFmpeg](https://www.gyan.dev/ffmpeg/builds/) 后在“设置 → FFmpeg”里指定；
@@ -254,7 +254,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build.ps1
 .\scripts\build.ps1 -BundleFfmpeg
 ```
 
-打包脚本会生成 `release\StreamPick\`（含 `StreamPick.exe`、`stream-pick.exe`、README 和截图）以及 `release\StreamPick-1.3.2-win64.zip`。发布包打包了 MediaPipe、OpenCV、Streamlink、yt-dlp、xhshow，可执行文件和压缩包体积较大；程序运行时会先解压到 `C:\Users\Public\StreamPick\runtime`。默认不内嵌 FFmpeg，以控制体积；可用 `-BundleFfmpeg` 或手动将 `ffmpeg.exe` 放入发布目录。
+打包脚本会生成 `release\StreamPick\`（含 `StreamPick.exe`、`stream-pick.exe`、README 和截图）以及 `release\StreamPick-1.3.3-win64.zip`。发布包打包了 MediaPipe、OpenCV、Streamlink、yt-dlp、xhshow，可执行文件和压缩包体积较大；程序运行时会先解压到 `C:\Users\Public\StreamPick\runtime`。默认不内嵌 FFmpeg，以控制体积；可用 `-BundleFfmpeg` 或手动将 `ffmpeg.exe` 放入发布目录。
 
 > 注意：打包脚本保存为 UTF-8 with BOM，以确保 Windows PowerShell 5.1 正确解析中文提示；如果编辑后 BOM 丢失，脚本可能因编码问题启动失败。
 
@@ -267,6 +267,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build.ps1
 - 增加了实时状态面板、日志查看器、搜索筛选、在线查询直播间、轮播录制开关等常用功能。
 - 增加了“仅跳舞时录制”模式：用低画质检测流做音频节拍 + 姿态幅度/周期 + 身体动作门控判断，检测过程中不写盘，确认后才启动高画质录制。
 - 1.3.2 修复仅跳舞模式误录：增加硬切复位（镜头切换不算舞蹈动作）、循环重播画面指纹检测（发现轮播立即撤销录制许可）、无声画面的安全限制，以及检测流断流/陈旧读数超时后自动停止录制；修复用户反馈的循环重播连续录制数小时问题。
+- 1.3.3 继续清理旧品牌残留：空房间页、添加房间预览和头像默认占位统一改用拾流图标或“拾”字，设置页的路径预览改用平台无关的“主播昵称”。
 - 提供命令行子命令和 JSON 输出，便于自动化。
 
 ## 验证情况

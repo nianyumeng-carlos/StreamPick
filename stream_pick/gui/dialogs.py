@@ -146,7 +146,7 @@ class AddRoomDialog(tk.Toplevel):
         )
         self.status_pill.grid(row=0, column=2, sticky="ne", padx=(8, 0))
         inner.grid_columnconfigure(1, weight=1)
-        draw_avatar(self.avatar, "虎", "0")
+        draw_avatar(self.avatar, "拾", "0")
 
         # 偏好
         tk.Label(

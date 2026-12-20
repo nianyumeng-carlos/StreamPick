@@ -166,7 +166,7 @@ def draw_avatar(canvas: tk.Canvas, text: str, room_id: str, size: int = 52) -> N
     canvas.delete("all")
     color = avatar_color(room_id)
     canvas.create_oval(1, 1, size - 1, size - 1, fill=color, outline=color)
-    letter = (text or "虎").strip()[:1] or "虎"
+    letter = (text or "拾").strip()[:1] or "拾"
     canvas.create_text(
         size / 2,
         size / 2,

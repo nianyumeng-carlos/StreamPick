@@ -7,6 +7,7 @@ import tkinter as tk
 from tkinter import messagebox, ttk
 from typing import Any
 
+from ..app_paths import resource_path
 from ..naming import format_duration, human_size
 from ..platforms import platform_info, room_native_id, room_platform
 from .theme import (
@@ -490,6 +491,7 @@ class RoomsPage(tk.Frame):
         self._search_placeholder_active = True
         self._empty_mode: str | None = None
         self._empty_frame: tk.Frame | None = None
+        self._empty_logo: Any = None
         self._build()
 
     # --------------------------------------------------------------------- UI
@@ -743,9 +745,22 @@ class RoomsPage(tk.Frame):
         self._empty_frame = frame
         content = tk.Frame(frame, bg=BG)
         content.pack(pady=64)
-        canvas = tk.Canvas(content, width=72, height=72, bg=BG, highlightthickness=0)
-        canvas.pack()
-        draw_avatar(canvas, "虎", "empty", size=72)
+        logo_path = resource_path("assets/icon.png")
+        try:
+            from PIL import Image, ImageTk
+
+            with Image.open(logo_path) as source:
+                logo = source.convert("RGBA").resize(
+                    (76, 76), Image.Resampling.LANCZOS
+                )
+            self._empty_logo = ImageTk.PhotoImage(logo)
+            tk.Label(content, image=self._empty_logo, bg=BG).pack()
+        except Exception:  # noqa: BLE001
+            canvas = tk.Canvas(
+                content, width=72, height=72, bg=BG, highlightthickness=0
+            )
+            canvas.pack()
+            draw_avatar(canvas, "拾", "empty", size=72)
         if mode == "no_rooms":
             headline = "还没有添加直播间"
             detail = "添加一个直播间，开播后会自动为你录制。"
