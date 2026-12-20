@@ -15,7 +15,7 @@ from tkinter import messagebox, ttk
 from typing import Any
 
 from .. import APP_DISPLAY_NAME, __version__
-from ..app_paths import default_config_path, default_log_dir, resource_path
+from ..app_paths import default_log_dir, prepare_default_config, resource_path
 from ..logging_setup import setup_logging
 from ..manager import RecorderManager
 from ..naming import human_size
@@ -898,7 +898,10 @@ def build_parser() -> argparse.ArgumentParser:
         prog="StreamPick",
         description=f"{APP_DISPLAY_NAME} · 多平台直播自动录制工具（图形界面）",
     )
-    parser.add_argument("--config", help="配置文件路径（默认为程序目录下的 config.json）")
+    parser.add_argument(
+        "--config",
+        help="配置文件路径（默认：%%APPDATA%%\\StreamPick\\config.json）",
+    )
     parser.add_argument(
         "--minimized", action="store_true", help="启动后最小化到系统托盘"
     )
@@ -920,8 +923,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     _SINGLE_INSTANCE_HANDLE = handle
 
-    config_path = (Path(args.config).expanduser() if args.config else default_config_path())
-    config_path = config_path.resolve()
+    config_path, config_note = prepare_default_config(args.config)
 
     root = tk.Tk()
     root.withdraw()
@@ -929,6 +931,8 @@ def main(argv: list[str] | None = None) -> int:
     code = 0
     try:
         app = StreamPickApp(root, config_path, minimized=bool(args.minimized))
+        if config_note:
+            log.info("%s", config_note)
         root.mainloop()
     except Exception as exc:  # noqa: BLE001
         log.exception("图形界面运行失败：%s", exc)

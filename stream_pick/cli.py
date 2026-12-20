@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from . import APP_DISPLAY_NAME, __version__
-from .app_paths import default_config_path, default_log_dir
+from .app_paths import default_log_dir, prepare_default_config
 from .config import load_config, normalize_proxy
 from .errors import HuyaError
 from .logging_setup import setup_logging
@@ -301,7 +301,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--config",
         type=Path,
         default=None,
-        help="配置文件路径（默认：程序目录下的 config.json，或环境变量 STREAM_PICK_CONFIG）",
+        help="配置文件路径（默认：%%APPDATA%%\\StreamPick\\config.json，或环境变量 STREAM_PICK_CONFIG）",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -344,8 +344,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "version":
         print(f"StreamPick {__version__}")
         return 0
-    config_path = (args.config or default_config_path()).expanduser().resolve()
+    config_path, config_note = prepare_default_config(args.config)
     setup_logging(default_log_dir(config_path), console=True)
+    if config_note:
+        log.info("%s", config_note)
     manager: RecorderManager | None = None
     try:
         if args.command == "check":

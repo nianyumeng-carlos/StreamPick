@@ -331,6 +331,45 @@ def load_config(path: Path) -> AppConfig:
         return config
 
 
+def prepare_config_file(
+    config_path: Path,
+    legacy_path: Path | None = None,
+    default_record_root: str | None = None,
+) -> str:
+    """创建用户配置或在首次启动时从程序目录迁移旧配置。
+
+    返回 ``existing`` / ``migrated`` / ``created``。迁移时保留直播间设置，
+    并把旧配置中相对于配置目录的录制目录固定为旧程序目录下的绝对路径，
+    避免配置搬家后找不到已有录播文件。
+    """
+
+    path = Path(config_path)
+    if path.exists():
+        return "existing"
+    if legacy_path is not None:
+        legacy = Path(legacy_path)
+        try:
+            if legacy.exists() and legacy.resolve() != path.resolve():
+                data = json.loads(legacy.read_text(encoding="utf-8-sig"))
+                config = AppConfig.from_dict(data)
+                raw = os.path.expandvars(
+                    os.path.expanduser((config.settings.record_root or "recordings").strip() or "recordings")
+                )
+                expanded = Path(raw)
+                if not expanded.is_absolute():
+                    expanded = legacy.resolve().parent / expanded
+                config.settings.record_root = str(expanded.resolve(strict=False))
+                save_config(path, config)
+                return "migrated"
+        except Exception as exc:  # noqa: BLE001
+            log.warning("旧配置文件 %s 无法迁移，将创建新配置：%s", legacy, exc)
+    config = AppConfig()
+    if default_record_root:
+        config.settings.record_root = str(default_record_root)
+    save_config(path, config)
+    return "created"
+
+
 def save_config(path: Path, config: AppConfig) -> None:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -353,7 +392,16 @@ def resolve_record_root(config_path: Path, settings: GlobalSettings) -> Path:
     raw = os.path.expandvars(os.path.expanduser(settings.record_root or "recordings"))
     candidate = Path(raw)
     if not candidate.is_absolute():
-        candidate = Path(config_path).resolve().parent / candidate
+        config_dir = Path(config_path).resolve().parent
+        if raw == "recordings":
+            try:
+                from .app_paths import default_record_root, default_user_config_dir, is_frozen
+
+                if is_frozen() and config_dir == default_user_config_dir().resolve():
+                    return default_record_root()
+            except OSError:
+                pass
+        candidate = config_dir / candidate
     return candidate.resolve(strict=False)
 
 

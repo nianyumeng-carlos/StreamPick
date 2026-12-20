@@ -4,7 +4,7 @@
 
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $PSScriptRoot
-$Version = "1.3.3"
+$Version = "1.4.0"
 $ReleaseName = "StreamPick-$Version-win64"
 $ReleaseDir = Join-Path $Root "release\StreamPick"
 $ZipPath = Join-Path $Root "release\$ReleaseName.zip"
@@ -90,10 +90,27 @@ try {
         Write-Host "已附带 FFmpeg：$ffmpeg"
     }
 
+    # 压缩包使用干净的临时目录，避免把发布目录里保留的用户 config/recordings 打进发布包。
+    $StageRoot = Join-Path $Root "build\package"
+    $StageDir = Join-Path $StageRoot "StreamPick"
+    if (Test-Path -LiteralPath $StageRoot) {
+        Remove-Item -LiteralPath $StageRoot -Recurse -Force
+    }
+    New-Item -ItemType Directory -Force -Path $StageDir | Out-Null
+    Copy-Item -LiteralPath "dist\StreamPick.exe" -Destination $StageDir
+    Copy-Item -LiteralPath "dist\stream-pick.exe" -Destination $StageDir
+    Copy-Item -LiteralPath "README.md" -Destination $StageDir
+    Copy-Item -LiteralPath "LICENSE" -Destination $StageDir
+    Copy-Item -LiteralPath "docs" -Destination $StageDir -Recurse
+    New-Item -ItemType Directory -Force -Path (Join-Path $StageDir "logs") | Out-Null
+    if ($BundleFfmpeg -and (Test-Path -LiteralPath (Join-Path $ReleaseDir "ffmpeg.exe"))) {
+        Copy-Item -LiteralPath (Join-Path $ReleaseDir "ffmpeg.exe") -Destination $StageDir
+    }
     if (Test-Path -LiteralPath $ZipPath) {
         Remove-Item -LiteralPath $ZipPath -Force
     }
-    Compress-Archive -Path $ReleaseDir -DestinationPath $ZipPath -CompressionLevel Optimal
+    Compress-Archive -Path $StageDir -DestinationPath $ZipPath -CompressionLevel Optimal
+    Remove-Item -LiteralPath $StageRoot -Recurse -Force
     Write-Host "==> 构建完成" -ForegroundColor Green
     Write-Host "发布目录：$ReleaseDir"
     Write-Host "压缩包：$ZipPath"

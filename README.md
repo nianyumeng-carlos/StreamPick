@@ -1,10 +1,10 @@
 # 拾流 StreamPick
 
-一款面向 Windows 的多平台直播自动录播工具。产品形态参考 BililiveRecorder：添加直播间后定时检查开播状态，开播自动录制、下播自动停止，支持分段、断流重连、代理、系统托盘与命令行。1.1 版本新增“仅跳舞时录制”，1.2 版本在原有虎牙支持之上整合了斗鱼、B站、抖音、TikTok、YouTube、快手、小红书和 PandaTV（检测 + 停服提示）；1.3 版本正式更名为“拾流 / StreamPick”，1.3.1 版本启用全新的“双色行书”应用图标。
+一款面向 Windows 的多平台直播自动录播工具。产品形态参考 BililiveRecorder：添加直播间后定时检查开播状态，开播自动录制、下播自动停止，支持分段、断流重连、代理、系统托盘与命令行。1.1 版本新增“仅跳舞时录制”，1.2 版本在原有虎牙支持之上整合了斗鱼、B站、抖音、TikTok、YouTube、快手、小红书和 PandaTV（检测 + 停服提示）；1.3 版本正式更名为“拾流 / StreamPick”，1.3.1 版本启用全新的“双色行书”应用图标；1.4 版本把用户配置迁移到 `%APPDATA%\StreamPick\`，更新程序时不再丢失直播间列表。
 
 [下载 Release](https://github.com/nianyumeng-carlos/StreamPick/releases) · [MIT License](LICENSE)
 
-> 更名说明：配置格式不变，把旧目录的 `config.json` 放到 `StreamPick.exe` 同目录即可继续使用；旧版 `HuyaRecorder` 开机自启项会在首次启动时自动迁移。旧环境变量 `HUYA_RECORDER_CONFIG` 仍兼容，新名称是 `STREAM_PICK_CONFIG`。
+> 升级说明：配置格式不变。从 1.4.0 起配置保存在 `%APPDATA%\StreamPick\config.json`；如果 `StreamPick.exe` 同目录仍有旧版 `config.json`，首次启动会自动复制迁移，并把相对录制目录固定到旧程序目录，已有录播文件不会改变位置。旧版 `HuyaRecorder` 的配置和开机自启项也会在首次启动时自动迁移；旧环境变量 `HUYA_RECORDER_CONFIG` 仍兼容，新名称是 `STREAM_PICK_CONFIG`。
 
 ![直播间列表](docs/screenshots/rooms-live.png)
 
@@ -27,7 +27,7 @@
 ## 功能特性
 
 - **多平台自动监控与录制**：添加直播间后定时检查开播状态，开播自动录制，下播自动停止；可选录制轮播/重播。
-- **仅跳舞时录制（1.1 新增，实验功能）**：每个直播间可选择“全程录制”或“仅跳舞时录制”。后者先拉取最低画质检测流（不写盘），根据音频节拍、MediaPipe 姿态周期/幅度以及身体动作综合判断；默认要求画面中能看到髋部/腿部并有持续身体动作，确认跳舞后才启动高画质录制，停止跳舞后自动结束。灵敏度和开始/结束确认时间可在设置中调整。
+- **仅跳舞时录制（1.1 新增，实验功能）**：每个直播间可选择“全程录制”或“仅跳舞时录制”。后者先拉取最低画质检测流（不写盘），根据音频节拍、MediaPipe 姿态周期/幅度以及身体动作综合判断；支持近景上半身直播，硬切镜头和循环重播画面会被排除，无声画面不会仅凭动作触发。确认跳舞后才启动高画质录制，停止跳舞后自动结束。灵敏度和开始/结束确认时间可在设置中调整。
 - **画质与线路选择**：虎牙支持自动选择最高画质，也可以指定“蓝光50M / 蓝光20M / 超清”等画质以及 Alibaba、腾讯云、华为云等 CDN 线路；其他平台按提取器返回的画质/线路展示。
 - **可靠的虎牙签名**：通过虎牙 WUP 接口获取 `getCdnTokenInfoEx` 令牌并本地重新生成 `wsSecret` 防盗链参数，失败时回退到页面参数；支持较长时间的连续录制。
 - **无损转存**：调用 FFmpeg `-c copy`，不重新编码，CPU 占用低；输出格式支持 FLV、TS、MKV。
@@ -36,20 +36,20 @@
 - **直播封面**：开播时保存封面到直播间目录。
 - **图形界面**：原生深色界面，支持搜索/筛选、实时状态与录制速度、系统托盘、单实例、桌面通知、开机自启。
 - **命令行工具**：提供 `check / add / list / status / remove / run` 子命令，适合脚本化与无人值守。
-- **便携式配置**：配置、日志、默认录制目录均在程序目录下；不写注册表（开机自启除外，由用户主动开启）。
+- **用户级配置**：配置和日志保存在 `%APPDATA%\StreamPick\`，不随程序目录更新或移动而丢失；从旧版程序目录首次启动时自动迁移配置。
 - **Cookie 支持**：YouTube（以及需要登录态的平台）可使用 Netscape 格式 cookies.txt 或从已安装浏览器读取 cookies。
 
 ## 快速开始
 
 ### 使用发布包
 
-1. 解压 `StreamPick-1.3.3-win64.zip`，双击 `StreamPick.exe`。
+1. 解压 `StreamPick-1.4.0-win64.zip`，双击 `StreamPick.exe`。
 2. 确保系统中有 FFmpeg：
    - 程序会自动在 `PATH`、程序目录、WinGet、Chocolatey、Scoop 等位置查找 `ffmpeg.exe`；
    - 也可以把 `ffmpeg.exe` 放在 `StreamPick.exe` 同目录，或下载 [FFmpeg](https://www.gyan.dev/ffmpeg/builds/) 后在“设置 → FFmpeg”里指定；
    - 推荐命令：`winget install --id Gyan.FFmpeg -e`。
 3. 点击“添加直播间”，粘贴直播间链接或输入房间号/主播名，查询后添加到列表；需要只录跳舞时，把“录制模式”改为“仅跳舞时录制”。
-4. 保持“自动监控并录制”开启，开播时自动录制。录制文件默认保存在程序目录下的 `recordings\<房间号>-<主播名>\`。
+4. 保持“自动监控并录制”开启，开播时自动录制。首次启动时录制文件默认保存在 `Videos\StreamPick\recordings\<房间号>-<主播名>\`（通常是 `C:\Users\<用户名>\Videos\StreamPick\recordings`），可在“设置 → 保存目录”中修改。
 5. 如需访问 TikTok / YouTube，通常需要在“设置 → 访问代理”里填写代理（例如 `http://127.0.0.1:7890`）。
 6. YouTube 出现“要求登录/校验”时，在“设置 → Cookie（YouTube 等）”填写 cookies.txt 路径，或填写浏览器名称（如 `edge` / `chrome` / `firefox`）。
 
@@ -169,13 +169,13 @@ stream-pick --config my.json run
 
 ## 配置说明
 
-默认配置文件为程序目录下的 `config.json`（源码运行时为项目根目录）；可用环境变量 `STREAM_PICK_CONFIG`（兼容旧变量 `HUYA_RECORDER_CONFIG`）或命令行 `--config` 覆盖。
+默认配置文件为 `%APPDATA%\StreamPick\config.json`（源码运行时仍为项目根目录的 `config.json`）；可用环境变量 `STREAM_PICK_CONFIG`（兼容旧变量 `HUYA_RECORDER_CONFIG`）或命令行 `--config` 覆盖。升级/移动 exe 不会影响用户配置；如果新配置不存在而旧 exe 同目录有 `config.json`，首次以默认方式启动时会自动复制迁移。
 
 ```json
 {
   "version": 1,
   "settings": {
-    "record_root": "recordings",
+    "record_root": "C:/Users/你的用户名/Videos/StreamPick/recordings",
     "poll_interval": 10,
     "segment_minutes": 120,
     "segment_size_mb": 0,
@@ -216,7 +216,7 @@ stream-pick --config my.json run
 }
 ```
 
-房间 `platform` 可省略，程序会根据 `room_id` 前缀推断（无前缀视为虎牙）；`quality` 和 `cdn` 使用 `auto` 时跟随自动选择；`record_mode` 为 `always`（默认，全程录制）或 `dance`（仅跳舞时录制）。`poll_interval` 会被限制在 3～3600 秒，`reconnect_delay` 为 1～300 秒，`stall_timeout` 为 10～600 秒；`dance_sensitivity` 为 `low`/`normal`/`high`，`dance_start_seconds` 为 2～60 秒，`dance_stop_seconds` 为 5～300 秒。`cookies_from_browser` 可填 `edge`/`chrome`/`firefox` 等；FFmpeg 的路径优先级大致为：设置中指定 → 环境变量 `FFMPEG_PATH` → 程序目录 → PATH → WinGet / Chocolatey / Scoop 等常见位置。
+房间 `platform` 可省略，程序会根据 `room_id` 前缀推断（无前缀视为虎牙）；`quality` 和 `cdn` 使用 `auto` 时跟随自动选择；`record_mode` 为 `always`（默认，全程录制）或 `dance`（仅跳舞时录制）。`record_root` 可写绝对路径、含环境变量的路径（如 `%USERPROFILE%/Videos/StreamPick/recordings`），或相对配置文件所在目录的路径；示例中的用户名请替换为实际值。`poll_interval` 会被限制在 3～3600 秒，`reconnect_delay` 为 1～300 秒，`stall_timeout` 为 10～600 秒；`dance_sensitivity` 为 `low`/`normal`/`high`，`dance_start_seconds` 为 2～60 秒，`dance_stop_seconds` 为 5～300 秒。`cookies_from_browser` 可填 `edge`/`chrome`/`firefox` 等；FFmpeg 的路径优先级大致为：设置中指定 → 环境变量 `FFMPEG_PATH` → 程序目录 → PATH → WinGet / Chocolatey / Scoop 等常见位置。
 
 ## 项目结构
 
@@ -254,7 +254,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build.ps1
 .\scripts\build.ps1 -BundleFfmpeg
 ```
 
-打包脚本会生成 `release\StreamPick\`（含 `StreamPick.exe`、`stream-pick.exe`、README 和截图）以及 `release\StreamPick-1.3.3-win64.zip`。发布包打包了 MediaPipe、OpenCV、Streamlink、yt-dlp、xhshow，可执行文件和压缩包体积较大；程序运行时会先解压到 `C:\Users\Public\StreamPick\runtime`。默认不内嵌 FFmpeg，以控制体积；可用 `-BundleFfmpeg` 或手动将 `ffmpeg.exe` 放入发布目录。
+打包脚本会生成 `release\StreamPick\`（含 `StreamPick.exe`、`stream-pick.exe`、README 和截图）以及 `release\StreamPick-1.4.0-win64.zip`。组装发布目录时只会覆盖程序文件、README、LICENSE 和 docs，会保留已有的 `recordings\`、`config.json` 与日志，避免重新打包误删用户数据。发布包打包了 MediaPipe、OpenCV、Streamlink、yt-dlp、xhshow，可执行文件和压缩包体积较大；程序运行时会先解压到 `C:\Users\Public\StreamPick\runtime`。默认不内嵌 FFmpeg，以控制体积；可用 `-BundleFfmpeg` 或手动将 `ffmpeg.exe` 放入发布目录。
 
 > 注意：打包脚本保存为 UTF-8 with BOM，以确保 Windows PowerShell 5.1 正确解析中文提示；如果编辑后 BOM 丢失，脚本可能因编码问题启动失败。
 
@@ -268,11 +268,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build.ps1
 - 增加了“仅跳舞时录制”模式：用低画质检测流做音频节拍 + 姿态幅度/周期 + 身体动作门控判断，检测过程中不写盘，确认后才启动高画质录制。
 - 1.3.2 修复仅跳舞模式误录：增加硬切复位（镜头切换不算舞蹈动作）、循环重播画面指纹检测（发现轮播立即撤销录制许可）、无声画面的安全限制，以及检测流断流/陈旧读数超时后自动停止录制；修复用户反馈的循环重播连续录制数小时问题。
 - 1.3.3 继续清理旧品牌残留：空房间页、添加房间预览和头像默认占位统一改用拾流图标或“拾”字，设置页的路径预览改用平台无关的“主播昵称”。
+- 1.4.0 新增用户级配置：打包版默认配置与日志保存到 `%APPDATA%\StreamPick\`，升级或移动程序目录不再丢失直播间列表；首次启动自动迁移 exe 同目录的旧 `config.json` 并将相对录制目录固定为旧位置的绝对路径，新安装默认录制目录为 `Videos\StreamPick\recordings`。
 - 提供命令行子命令和 JSON 输出，便于自动化。
 
 ## 验证情况
 
-- 单元测试：82 项全部通过（平台解析、虎牙 WUP 签名与回退、多平台适配器、TikTok Webcast 解析、配置、命名、录制器、管理器、跳舞检测评分与状态机）。合成检测测试验证了有节拍与周期性动作时的高分、有音乐但静止时的低分、无声画面不触发、12 秒循环重播被识别并压零、硬切后视觉运动清零，以及陈旧检测读数在超时后停止录制；真实直播画面无法用单元测试完全模拟。
+- 单元测试：91 项全部通过（平台解析、虎牙 WUP 签名与回退、多平台适配器、TikTok Webcast 解析、配置、用户配置迁移、命名、录制器、管理器、跳舞检测评分与状态机）。合成检测测试验证了有节拍与周期性动作时的高分、有音乐但静止时的低分、无声画面不触发、12 秒循环重播被识别并压零、硬切后视觉运动清零，以及陈旧检测读数在超时后停止录制；真实直播画面无法用单元测试完全模拟。
 - 多平台实测（有网环境）：
   - 斗鱼 `douyu:9999` 直播中，解析到 5 条流/5 种画质；
   - B站 `bilibili:6` 直播中，解析到 HLS；
