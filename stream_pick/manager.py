@@ -21,7 +21,7 @@ from .config import (
     resolve_record_root,
     save_config,
 )
-from .dance import DanceWatcher
+from .dance import DANCE_SNAPSHOT_STALE_SECONDS, DanceWatcher
 from .errors import InvalidRoomRefError
 from .ffmpeg_utils import find_ffmpeg
 from .models import RoomInfo, SegmentResult
@@ -256,6 +256,8 @@ class RoomWorker(threading.Thread):
             watcher = self._dance_watcher
         if watcher is not None and not watcher.is_alive():
             self._dance_dancing = False
+            self._dance_snapshot = None
+            self._dance_snapshot_at = 0.0
 
     def _should_watch(self, cfg: RoomConfig, info: RoomInfo | None) -> bool:
         if normalize_record_mode(cfg.record_mode) != "dance":
@@ -277,12 +279,16 @@ class RoomWorker(threading.Thread):
             self._dance_watcher = None
             self._dance_dancing = False
             self._dance_snapshot = None
+            self._dance_snapshot_at = 0.0
         if not self._should_watch(cfg, info):
             if watcher is not None:
                 try:
                     watcher.stop("paused")
                 except Exception:  # noqa: BLE001
                     pass
+                self._dance_dancing = False
+                self._dance_snapshot = None
+                self._dance_snapshot_at = 0.0
             return
         if watcher is not None:
             return
@@ -301,6 +307,7 @@ class RoomWorker(threading.Thread):
         self._dance_watcher = new_watcher
         self._dance_dancing = False
         self._dance_snapshot = None
+        self._dance_snapshot_at = 0.0
         self._dance_results = queue.Queue()
         new_watcher.start()
 
@@ -545,8 +552,15 @@ class RoomWorker(threading.Thread):
 
     def _dance_ready(self) -> bool:
         watcher = self._dance_watcher
-        return bool(
+        if not (
             self._dance_dancing and watcher is not None and watcher.is_alive()
+        ):
+            return False
+        # 检测线程可能卡在网络读取或崩溃前没有刷新读数；旧读数不能无限
+        # 维持“正在跳舞”状态，否则检测流失效后录制会一直不停止。
+        return (
+            time.monotonic() - self._dance_snapshot_at
+            <= DANCE_SNAPSHOT_STALE_SECONDS
         )
 
     def _handle_session_finished(self, session: RecorderSession) -> None:

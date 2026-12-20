@@ -4,7 +4,7 @@
 
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $PSScriptRoot
-$Version = "1.3.1"
+$Version = "1.3.2"
 $ReleaseName = "StreamPick-$Version-win64"
 $ReleaseDir = Join-Path $Root "release\StreamPick"
 $ZipPath = Join-Path $Root "release\$ReleaseName.zip"
@@ -66,14 +66,17 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "CLI 构建失败（退出码 $LASTEXITCODE）" }
 
     Write-Host "==> 组装发布目录" -ForegroundColor Cyan
-    if (Test-Path -LiteralPath $ReleaseDir) {
-        Remove-Item -LiteralPath $ReleaseDir -Recurse -Force
-    }
     New-Item -ItemType Directory -Force -Path $ReleaseDir | Out-Null
-    Copy-Item -LiteralPath "dist\StreamPick.exe" -Destination $ReleaseDir
-    Copy-Item -LiteralPath "dist\stream-pick.exe" -Destination $ReleaseDir
-    Copy-Item -LiteralPath "README.md" -Destination $ReleaseDir
-    Copy-Item -LiteralPath "LICENSE" -Destination $ReleaseDir
+    # 只覆盖程序文件与文档，保留发布目录里的 recordings/、config.json
+    # 和日志，避免重新打包时误删用户数据。
+    Copy-Item -LiteralPath "dist\StreamPick.exe" -Destination $ReleaseDir -Force
+    Copy-Item -LiteralPath "dist\stream-pick.exe" -Destination $ReleaseDir -Force
+    Copy-Item -LiteralPath "README.md" -Destination $ReleaseDir -Force
+    Copy-Item -LiteralPath "LICENSE" -Destination $ReleaseDir -Force
+    $DocsTarget = Join-Path $ReleaseDir "docs"
+    if (Test-Path -LiteralPath $DocsTarget) {
+        Remove-Item -LiteralPath $DocsTarget -Recurse -Force
+    }
     Copy-Item -LiteralPath "docs" -Destination $ReleaseDir -Recurse
     New-Item -ItemType Directory -Force -Path (Join-Path $ReleaseDir "logs") | Out-Null
 

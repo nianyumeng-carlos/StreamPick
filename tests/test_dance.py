@@ -12,7 +12,9 @@ from stream_pick.config import (
     normalize_record_mode,
 )
 from stream_pick.dance import (
+    DANCE_SNAPSHOT_STALE_SECONDS,
     DANCE_THRESHOLDS,
+    DanceDetector,
     DanceGate,
     pick_dance_quality,
 )
@@ -253,6 +255,81 @@ class DetectorTests(unittest.TestCase):
         self.assertLess(reading.score, 0.2)
         self.assertLess(reading.pose_score, 0.2)
 
+    def test_silent_audio_does_not_trigger_from_motion_alone(self):
+        detector = DanceDetector(enable_pose=False)
+        detector.ingest_audio(b"\x00\x00" * 16000)
+        now = time.monotonic()
+        for index in range(24):
+            phase = 2 * math.pi * 1.0 * (index * 0.25)
+            detector.ingest_pose(
+                _upper_body(phase, animate=True, with_hips=True),
+                now - (23 - index) * 0.25,
+            )
+        reading = detector.reading(now + 0.01)
+        self.assertEqual(reading.score, 0.0)
+        self.assertIn("未检测到音频", reading.reason)
+        detector.close()
+
+
+@unittest.skipUnless(np is not None, "需要 numpy 才能运行跳舞检测测试")
+class LoopDetectorTests(unittest.TestCase):
+    @staticmethod
+    def _moving_frame(index: int, period: int) -> "np.ndarray":
+        frame = np.zeros((126, 224, 3), dtype=np.uint8)
+        phase = (index % period) / max(1, period - 1)
+        left = int(20 + phase * 180)
+        frame[24:102, left : left + 24] = 235
+        frame[:8, :] = (index * 7) % 256
+        return frame
+
+    def test_short_looping_replay_is_detected_and_suppresses_score(self):
+        detector = DanceDetector(enable_pose=False)
+        period = 48  # 4 fps -> 12 秒循环周期
+        reading = None
+        for index in range(88):
+            now = index / 4.0
+            detector.ingest_frame(self._moving_frame(index, period), now)
+            reading = detector.reading(now + 0.001)
+        self.assertIsNotNone(reading)
+        self.assertTrue(reading.loop_detected)
+        self.assertAlmostEqual(reading.loop_period, 12.0, delta=0.6)
+        self.assertEqual(reading.score, 0.0)
+        self.assertIn("循环重播", reading.reason)
+        detector.close()
+
+    def test_non_repeating_motion_is_not_flagged_as_loop(self):
+        detector = DanceDetector(enable_pose=False)
+        reading = None
+        for index in range(80):
+            frame = np.zeros((126, 224, 3), dtype=np.uint8)
+            left = 10 + (index * 11) % 180
+            frame[30:96, left : left + 32] = 220
+            frame[:10, :] = (index * 13) % 256
+            now = index / 4.0
+            detector.ingest_frame(frame, now)
+            reading = detector.reading(now + 0.001)
+        self.assertIsNotNone(reading)
+        self.assertFalse(reading.loop_detected)
+        detector.close()
+
+    def test_hard_cut_clears_visual_motion(self):
+        detector = DanceDetector(enable_pose=False)
+        base = np.zeros((126, 224, 3), dtype=np.uint8)
+        first = base.copy()
+        first[30:96, 20:50] = 230
+        second = base.copy()
+        second[30:96, 27:57] = 230
+        detector.ingest_frame(first, 0.0)
+        detector.ingest_frame(second, 0.25)
+        before = detector.reading(0.26)
+        self.assertGreater(before.visual_score, 0.02)
+        cut = np.full((126, 224, 3), 210, dtype=np.uint8)
+        detector.ingest_frame(cut, 0.5)
+        after = detector.reading(0.51)
+        self.assertLess(after.visual_score, 0.01)
+        self.assertLess(after.motion_score, 0.01)
+        detector.close()
+
 
 class ManagerDanceTests(unittest.TestCase):
     @classmethod
@@ -328,6 +405,26 @@ class ManagerDanceTests(unittest.TestCase):
             self.assertFalse(harness.room()["manual_force"])
             time.sleep(0.3)
             self.assertEqual(len(harness.sessions), 1)
+        finally:
+            harness.close()
+
+    def test_stale_dance_snapshot_stops_recording(self):
+        harness = DanceHarness(self.live_info)
+        try:
+            self.assertTrue(wait_until(lambda: harness.watchers))
+            watcher = harness.watchers[0]
+            watcher.publish(
+                state="dancing",
+                dancing=True,
+                score=0.9,
+                reason="检测到跳舞",
+            )
+            self.assertTrue(wait_until(lambda: len(harness.sessions) == 1))
+            self.assertTrue(harness.room()["is_recording"])
+            worker = harness.manager._workers["660000"]
+            worker._dance_snapshot_at -= DANCE_SNAPSHOT_STALE_SECONDS + 5.0
+            self.assertTrue(wait_until(lambda: not harness.room()["is_recording"]))
+            self.assertEqual(harness.sessions[0].stop_reasons, ["dance_stopped"])
         finally:
             harness.close()
 

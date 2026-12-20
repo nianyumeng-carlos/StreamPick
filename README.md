@@ -43,7 +43,7 @@
 
 ### 使用发布包
 
-1. 解压 `StreamPick-1.3.1-win64.zip`，双击 `StreamPick.exe`。
+1. 解压 `StreamPick-1.3.2-win64.zip`，双击 `StreamPick.exe`。
 2. 确保系统中有 FFmpeg：
    - 程序会自动在 `PATH`、程序目录、WinGet、Chocolatey、Scoop 等位置查找 `ffmpeg.exe`；
    - 也可以把 `ffmpeg.exe` 放在 `StreamPick.exe` 同目录，或下载 [FFmpeg](https://www.gyan.dev/ffmpeg/builds/) 后在“设置 → FFmpeg”里指定；
@@ -237,7 +237,7 @@ StreamPick/
 │  ├─ cli.py                    命令行实现
 │  ├─ gui/                      Tkinter 深色界面（直播间/设置/日志/对话框）
 │  └─ ffmpeg_utils.py           FFmpeg 自动查找与版本探测
-├─ tests/                       单元测试（77 项）
+├─ tests/                       单元测试（82 项）
 ├─ assets/                      应用图标
 ├─ docs/screenshots/            README 截图
 └─ scripts/build.ps1            PyInstaller 打包脚本
@@ -254,7 +254,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build.ps1
 .\scripts\build.ps1 -BundleFfmpeg
 ```
 
-打包脚本会生成 `release\StreamPick\`（含 `StreamPick.exe`、`stream-pick.exe`、README 和截图）以及 `release\StreamPick-1.3.1-win64.zip`。发布包打包了 MediaPipe、OpenCV、Streamlink、yt-dlp、xhshow，可执行文件和压缩包体积较大；程序运行时会先解压到 `C:\Users\Public\StreamPick\runtime`。默认不内嵌 FFmpeg，以控制体积；可用 `-BundleFfmpeg` 或手动将 `ffmpeg.exe` 放入发布目录。
+打包脚本会生成 `release\StreamPick\`（含 `StreamPick.exe`、`stream-pick.exe`、README 和截图）以及 `release\StreamPick-1.3.2-win64.zip`。发布包打包了 MediaPipe、OpenCV、Streamlink、yt-dlp、xhshow，可执行文件和压缩包体积较大；程序运行时会先解压到 `C:\Users\Public\StreamPick\runtime`。默认不内嵌 FFmpeg，以控制体积；可用 `-BundleFfmpeg` 或手动将 `ffmpeg.exe` 放入发布目录。
 
 > 注意：打包脚本保存为 UTF-8 with BOM，以确保 Windows PowerShell 5.1 正确解析中文提示；如果编辑后 BOM 丢失，脚本可能因编码问题启动失败。
 
@@ -266,11 +266,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build.ps1
 - 内置 FFmpeg 自动检测，并把录制格式、分段大小/时长、代理、Cookie、画质/线路选择等集中到图形化设置中。
 - 增加了实时状态面板、日志查看器、搜索筛选、在线查询直播间、轮播录制开关等常用功能。
 - 增加了“仅跳舞时录制”模式：用低画质检测流做音频节拍 + 姿态幅度/周期 + 身体动作门控判断，检测过程中不写盘，确认后才启动高画质录制。
+- 1.3.2 修复仅跳舞模式误录：增加硬切复位（镜头切换不算舞蹈动作）、循环重播画面指纹检测（发现轮播立即撤销录制许可）、无声画面的安全限制，以及检测流断流/陈旧读数超时后自动停止录制；修复用户反馈的循环重播连续录制数小时问题。
 - 提供命令行子命令和 JSON 输出，便于自动化。
 
 ## 验证情况
 
-- 单元测试：77 项全部通过（平台解析、虎牙 WUP 签名与回退、多平台适配器、TikTok Webcast 解析、配置、命名、录制器、管理器、跳舞检测评分与状态机）。合成检测测试验证了“有节拍 + 周期性动作且髋部可见”时的高分、“有音乐但静止”的低分，以及“只有头肩/手臂、看不到髋腿”时不触发；真实直播画面无法用单元测试完全模拟。
+- 单元测试：82 项全部通过（平台解析、虎牙 WUP 签名与回退、多平台适配器、TikTok Webcast 解析、配置、命名、录制器、管理器、跳舞检测评分与状态机）。合成检测测试验证了有节拍与周期性动作时的高分、有音乐但静止时的低分、无声画面不触发、12 秒循环重播被识别并压零、硬切后视觉运动清零，以及陈旧检测读数在超时后停止录制；真实直播画面无法用单元测试完全模拟。
 - 多平台实测（有网环境）：
   - 斗鱼 `douyu:9999` 直播中，解析到 5 条流/5 种画质；
   - B站 `bilibili:6` 直播中，解析到 HLS；
@@ -282,6 +283,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build.ps1
 - 图形界面：多平台房间查询/添加/编辑、Cookie 设置、跳舞检测设置与页面切换通过程序化检查；房间列表可同时展示多个平台的直播状态。
 - 虎牙真实录制：房间 998 使用 WUP 签名连续录制 34 秒无断流，生成单个 FLV（2,186,386 字节，ffprobe 时长 39.8 秒，H.264 2560×1440 + AAC）。
 - 仅跳舞检测实测（75 秒 × 7 个直播间，低画质检测流）：正样本 880351 检测为 dancing 102/107 行，评分均值 0.752、最高 0.924；用户提供的 154928、578542、673958、29102125 在最终门控下均未误触发（0 行）。端到端测试中，880351 约 5 秒确认后自动从低画质检测切换为蓝光8M/TX/https 正式录制，生成约 14 MB 的 FLV 文件，事件顺序为 `recording_started → segment_started → segment_recorded → recording_stopped`。
+- 误录修复回归：用户反馈的两段非跳舞录播文件（47.5 秒与 173.25 秒）离线回放均不再进入自动录制状态；检测器识别出 13.50 秒循环重播周期，并将画面运动评分压到 0。仍需注意：循环重播检测需要约 17–20 秒建立指纹，极短或高变换的伪装轮播仍可能漏判。
 - 仅跳舞检测/虎牙 WUP 的更多校准细节见 git 历史与前一版本发布说明。
 - 已知限制汇总：YouTube 常需 cookies；TikTok 需代理且接口非公开稳定协议；快手支持有限；小红书受签名/风控影响；PandaTV 已停服；仅跳舞模式并非 100% 准确，纯近景舞蹈可能漏判。
 

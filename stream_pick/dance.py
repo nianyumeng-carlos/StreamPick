@@ -50,6 +50,30 @@ DETECT_VIDEO_FPS = 4.0
 DETECT_AUDIO_RATE = 16000
 DETECT_RECONNECT_INTERVAL = 1.0
 
+# 画面硬切判定：4fps 采样下，普通舞蹈动作很少会让全画面平均变化超过 0.16，
+# 但换镜/广告切换/录播剪辑跳转可以轻松达到 0.2~0.4。
+CUT_FRAME_DIFF = 0.16
+
+# 循环重播检测：录播轮播/本地播放器循环时，画面会在数秒后近乎逐像素重复。
+LOOP_FEATURE_WIDTH = 32
+LOOP_FEATURE_HEIGHT = 18
+LOOP_MIN_LAG_SECONDS = 5.0
+LOOP_MAX_LAG_SECONDS = 120.0
+LOOP_WINDOW_SECONDS = 4.0
+LOOP_CHECK_INTERVAL_SECONDS = 1.0
+LOOP_MIN_ACTIVITY = 0.006
+LOOP_MAX_MEAN_DIFF = 0.02
+LOOP_FRAME_MATCH_DIFF = 0.04
+LOOP_MATCH_FRACTION = 0.85
+LOOP_CONFIRMATIONS = 2
+LOOP_HOLD_SECONDS = 20.0
+
+# 检测流断开后最多等待这么久；超过后不再保留“正在跳舞”状态，
+# 避免检测流已失效而录制因为旧状态一直持续。
+DANCE_DISCONNECT_GRACE_MIN = 10.0
+DANCE_DISCONNECT_GRACE_MAX = 30.0
+DANCE_SNAPSHOT_STALE_SECONDS = 10.0
+
 
 def dance_available() -> bool:
     """检测基础依赖是否可用。"""
@@ -192,6 +216,8 @@ class DanceReading:
     pose_body_visible: bool = False
     pose_generic_sync: float = 0.0
     pose_beat_sync: float = 0.0
+    loop_detected: bool = False
+    loop_period: float = 0.0
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -283,6 +309,15 @@ class DanceGate:
         if self.state == "starting":
             self.state = "watching"
 
+    def reset(self, now: float | None = None) -> None:
+        """立即回到未跳舞状态（循环重播、检测流长时间失效时使用）。"""
+        self.state = "watching"
+        self.above_since = None
+        self.below_since = None
+        if now is not None:
+            self._last_now = float(now)
+            self.since = float(now)
+
 
 class DanceDetector:
     """融合音频节拍、姿态周期性和画面运动量计算跳舞分数。"""
@@ -367,6 +402,20 @@ class DanceDetector:
         self._audio_ema = 0.0
         self._visual_ema = 0.0
         self._pose_body_ema = 0.0
+        self._loop_features: deque[Any] = deque(
+            maxlen=int(
+                round(
+                    (LOOP_MAX_LAG_SECONDS + LOOP_WINDOW_SECONDS + 4.0)
+                    * self.video_fps
+                )
+            )
+        )
+        self._loop_detected = False
+        self._loop_period = 0.0
+        self._loop_last_seen = 0.0
+        self._last_loop_check = -1e9
+        self._loop_candidate_frames = 0
+        self._loop_candidate_count = 0
         self._pose = None
         self._pose_available = False
         if enable_pose and np is not None:
@@ -412,6 +461,108 @@ class DanceDetector:
             except Exception:  # noqa: BLE001
                 pass
 
+    def _clear_pose_motion_locked(self) -> None:
+        """硬切后清空姿态运动证据，避免把换镜跳变算成舞蹈动作。"""
+        self._last_pose = None
+        self._last_pose_time = 0.0
+        self._pose_speed = 0.0
+        for queue in self._signals.values():
+            queue.clear()
+        self._motion_score = 0.0
+        self._visual_ema = 0.0
+        self._pose_body_ema = 0.0
+
+    @staticmethod
+    def _loop_feature(rgb: Any) -> Any | None:
+        """把画面压成 32x18 灰度块均值，作为循环重播指纹。"""
+        if np is None:
+            return None
+        gray = rgb.astype(np.float32).mean(axis=2)
+        block_h = gray.shape[0] // LOOP_FEATURE_HEIGHT
+        block_w = gray.shape[1] // LOOP_FEATURE_WIDTH
+        if block_h <= 0 or block_w <= 0:
+            return None
+        cropped = gray[
+            : block_h * LOOP_FEATURE_HEIGHT, : block_w * LOOP_FEATURE_WIDTH
+        ]
+        pooled = cropped.reshape(
+            LOOP_FEATURE_HEIGHT,
+            block_h,
+            LOOP_FEATURE_WIDTH,
+            block_w,
+        ).mean(axis=(1, 3))
+        return (pooled / 255.0).astype(np.float32)
+
+    def _update_loop_locked(self, now: float) -> None:
+        """查找当前画面是否与几秒到两分钟前的画面近乎逐帧重复。"""
+        if np is None:
+            return
+        n = len(self._loop_features)
+        window = max(4, int(round(LOOP_WINDOW_SECONDS * self.video_fps)))
+        min_lag = max(1, int(round(LOOP_MIN_LAG_SECONDS * self.video_fps)))
+        max_lag = min(
+            int(round(LOOP_MAX_LAG_SECONDS * self.video_fps)), n - window
+        )
+        if max_lag < min_lag:
+            return
+
+        features = np.stack(list(self._loop_features))
+        recent = features[-window:]
+        recent_activity = (
+            float(np.abs(np.diff(recent, axis=0)).mean()) if window > 1 else 0.0
+        )
+        matched_lag = 0
+        matched_diff = 0.0
+        # 最近几秒必须本身有画面变化，否则静态直播画面会在任意 lag 上“完全匹配”。
+        if recent_activity >= LOOP_MIN_ACTIVITY:
+            for lag in range(min_lag, max_lag + 1):
+                earlier = features[-window - lag : -lag]
+                frame_diffs = np.abs(recent - earlier).mean(axis=1)
+                mean_diff = float(frame_diffs.mean())
+                match_fraction = float(
+                    (frame_diffs <= LOOP_FRAME_MATCH_DIFF).mean()
+                )
+                if (
+                    mean_diff <= LOOP_MAX_MEAN_DIFF
+                    and match_fraction >= LOOP_MATCH_FRACTION
+                ):
+                    matched_lag = lag
+                    matched_diff = mean_diff
+                    break
+
+        if matched_lag:
+            if self._loop_detected:
+                self._loop_period = matched_lag / self.video_fps
+                self._loop_last_seen = now
+            elif abs(matched_lag - self._loop_candidate_frames) <= 2:
+                self._loop_candidate_frames = matched_lag
+                self._loop_candidate_count += 1
+            else:
+                self._loop_candidate_frames = matched_lag
+                self._loop_candidate_count = 1
+            if (
+                not self._loop_detected
+                and self._loop_candidate_count >= LOOP_CONFIRMATIONS
+            ):
+                self._loop_detected = True
+                self._loop_period = matched_lag / self.video_fps
+                self._loop_last_seen = now
+                log.warning(
+                    "检测到循环重播画面（周期 %.2f 秒，像素平均差 %.4f）",
+                    self._loop_period,
+                    matched_diff,
+                )
+        else:
+            self._loop_candidate_frames = 0
+            self._loop_candidate_count = 0
+            if (
+                self._loop_detected
+                and now - self._loop_last_seen >= LOOP_HOLD_SECONDS
+            ):
+                self._loop_detected = False
+                self._loop_period = 0.0
+                log.info("循环重播画面已结束，恢复跳舞检测")
+
     # -------------------------------------------------------------- ingestion
     def ingest_audio(self, pcm: bytes) -> None:
         if np is None or not pcm:
@@ -440,15 +591,30 @@ class DanceDetector:
             rgb = rgb[..., :3]
         if not rgb.flags.writeable:
             rgb = rgb.copy()
-        small = rgb[::4, ::4].astype(np.float32).mean(axis=2)
+        gray = rgb.astype(np.float32).mean(axis=2)
+        small = gray[::4, ::4]
+        loop_feature = self._loop_feature(rgb)
         with self._lock:
             previous = self._last_frame_gray
             if previous is not None and previous.shape == small.shape:
                 raw_diff = float(np.abs(small - previous).mean()) / 255.0
-                target = _ramp(raw_diff, 0.0025, 0.035)
-                self._motion_score = 0.70 * self._motion_score + 0.30 * target
+                if raw_diff >= CUT_FRAME_DIFF:
+                    self._clear_pose_motion_locked()
+                else:
+                    target = _ramp(raw_diff, 0.0025, 0.035)
+                    self._motion_score = (
+                        0.70 * self._motion_score + 0.30 * target
+                    )
             self._last_frame_gray = small
             self._last_frame_time = timestamp
+            if loop_feature is not None:
+                self._loop_features.append(loop_feature)
+            if (
+                timestamp - self._last_loop_check
+                >= LOOP_CHECK_INTERVAL_SECONDS
+            ):
+                self._last_loop_check = timestamp
+                self._update_loop_locked(timestamp)
         pose = self._pose
         if pose is not None:
             landmarks: dict[int, tuple[float, float, float]] | None = None
@@ -624,23 +790,30 @@ class DanceDetector:
             self._audio_ema = 0.0
             self._visual_ema = 0.0
             self._pose_body_ema = 0.0
+            self._loop_features.clear()
+            self._loop_detected = False
+            self._loop_period = 0.0
+            self._loop_last_seen = 0.0
+            self._last_loop_check = -1e9
+            self._loop_candidate_frames = 0
+            self._loop_candidate_count = 0
 
     # ---------------------------------------------------------------- analysis
-    def _audio_metrics_locked(self) -> tuple[float, float]:
+    def _audio_metrics_locked(self) -> tuple[float, float, float]:
         if np is None or not self._audio_chunks:
-            return 0.0, 0.0
+            return 0.0, 0.0, 0.0
         samples = np.concatenate(self._audio_chunks)
         if samples.size < int(self.audio_rate * 1.5):
-            return 0.0, 0.0
+            return 0.0, 0.0, 0.0
         take = samples[-int(self.audio_rate * 4.0) :]
         rms = float(np.sqrt(np.mean(np.square(take)) + 1e-12))
         if rms < 0.004:
-            return 0.0, 0.0
+            return 0.0, 0.0, rms
         gate = _smoothstep(rms, 0.008, 0.045)
         n_fft = 1024
         hop = 320
         if take.size < n_fft + hop:
-            return 0.0, 0.0
+            return 0.0, 0.0, rms
         max_frames = 220
         frame_count = 1 + (take.size - n_fft) // hop
         if frame_count > max_frames:
@@ -655,21 +828,21 @@ class DanceDetector:
         flux = flux - float(flux.mean())
         energy = float(np.dot(flux, flux))
         if energy <= 1e-9:
-            return 0.0, 0.0
+            return 0.0, 0.0, rms
         autocorr = np.correlate(flux, flux, mode="full")[len(flux) - 1 :] / energy
         fps = self.audio_rate / hop
         min_lag = max(1, int(round(fps * 60.0 / 200.0)))
         max_lag = min(len(autocorr) - 1, int(round(fps * 60.0 / 60.0)))
         if max_lag <= min_lag:
-            return 0.0, 0.0
+            return 0.0, 0.0, rms
         segment = autocorr[min_lag : max_lag + 1]
         best_index = int(np.argmax(segment))
         peak = float(segment[best_index])
         if peak <= 0:
-            return 0.0, 0.0
+            return 0.0, 0.0, rms
         score = max(0.0, min(1.0, (peak - 0.12) / 0.55)) * gate
         bpm = 60.0 * fps / float(min_lag + best_index)
-        return score, bpm
+        return score, bpm, rms
 
     def _signal_ranges_locked(
         self, names: Sequence[str], now: float
@@ -818,9 +991,12 @@ class DanceDetector:
                 updated_at=time.time(),
             )
         with self._lock:
-            audio_score_raw, bpm = self._audio_metrics_locked()
+            loop_detected = self._loop_detected
+            loop_period = self._loop_period
+            audio_score_raw, bpm, audio_rms = self._audio_metrics_locked()
+            audio_present = audio_rms >= 0.003
             if self._last_audio_time and now - self._last_audio_time > 1.5:
-                audio_score_raw, bpm = 0.0, 0.0
+                audio_score_raw, bpm, audio_present = 0.0, 0.0, False
 
             pose_visible = bool(
                 self._last_pose_time and now - self._last_pose_time <= 1.8 and self._last_pose
@@ -891,11 +1067,18 @@ class DanceDetector:
                     if self._visual_ema > 0
                     else 0.0
                 )
-            elif pose_visible and body_visible and self._pose_body_ema >= 0.28:
+            elif (
+                audio_present
+                and pose_visible
+                and body_visible
+                and self._pose_body_ema >= 0.28
+            ):
                 # 音乐节拍检测不到时，允许只凭持续的躯干/腿部动作触发
                 # （例如主播外放音乐很轻或麦克风没有收音乐）。
                 raw = self._pose_body_ema * 0.90
             else:
+                raw = 0.0
+            if loop_detected:
                 raw = 0.0
             self._score_ema = 0.50 * self._score_ema + 0.50 * min(1.0, raw)
             score = max(0.0, min(1.0, self._score_ema))
@@ -908,11 +1091,12 @@ class DanceDetector:
             if audio_display < 0.18 and visual_display < 0.18:
                 reason = "尚未检测到明显节拍或动作"
             elif audio_display < 0.18:
-                reason = (
-                    "检测到持续舞蹈动作（音乐节拍不可用）"
-                    if self._pose_body_ema >= 0.28
-                    else "未检测到稳定的音乐节拍"
-                )
+                if not audio_present:
+                    reason = "未检测到音频，不触发自动录制"
+                elif self._pose_body_ema >= 0.28:
+                    reason = "检测到持续舞蹈动作（音乐节拍不可用）"
+                else:
+                    reason = "未检测到稳定的音乐节拍"
             elif visual_display < 0.18:
                 reason = "未识别到完整人体动作" if not pose_visible else "画面动作不足"
             elif pose_visible:
@@ -921,6 +1105,9 @@ class DanceDetector:
                 reason = "节拍与画面运动同步（姿态模型未启用）"
             else:
                 reason = "节拍与画面运动同步（未识别到完整人体）"
+            if loop_detected:
+                score = 0.0
+                reason = f"检测到循环重播画面（周期 {loop_period:.1f} 秒）"
 
             return DanceReading(
                 state="watching",
@@ -945,6 +1132,8 @@ class DanceDetector:
                 pose_body_visible=bool(pose_visible and body_visible),
                 pose_generic_sync=generic_sync,
                 pose_beat_sync=beat_sync,
+                loop_detected=loop_detected,
+                loop_period=loop_period,
             )
 
 
@@ -989,6 +1178,8 @@ class DanceWatcher(threading.Thread):
         self._scheme = ""
         self._gate = DanceGate()
         self._detector: DanceDetector | None = None
+        self._disconnected_since = 0.0
+        self._loop_active = False
         self._procs: list[subprocess.Popen[bytes]] = []
         self._procs_lock = threading.Lock()
         self._stderr_tails: dict[int, deque[str]] = {}
@@ -1190,24 +1381,76 @@ class DanceWatcher(threading.Thread):
     ) -> DanceReading:
         gate = gate or self._gate
         reading = detector.reading(now)
+        settings = self.manager.get_settings()
         if connected:
-            settings = self.manager.get_settings()
+            self._disconnected_since = 0.0
             gate.configure(
                 getattr(settings, "dance_sensitivity", "normal"),
                 getattr(settings, "dance_start_seconds", DEFAULT_DANCE_START_SECONDS),
                 getattr(settings, "dance_stop_seconds", DEFAULT_DANCE_STOP_SECONDS),
             )
-            gate.update(reading.score, now)
+            if reading.loop_detected:
+                # 循环重播不是真正的直播跳舞，立即撤销自动录制许可。
+                gate.reset(now)
+                reading.dancing = False
+                reading.progress = 0.0
+            else:
+                gate.update(reading.score, now)
             reading.state = gate.state
             reading.dancing = gate.dancing
             reading.progress = gate.progress
+            self._note_loop_state(reading.loop_detected, reading.loop_period)
         else:
-            reading.state = state_override or ("reconnecting" if gate.dancing else "connecting")
+            if self._disconnected_since <= 0.0:
+                self._disconnected_since = now
+            grace = max(
+                DANCE_DISCONNECT_GRACE_MIN,
+                min(
+                    float(
+                        getattr(
+                            settings,
+                            "dance_stop_seconds",
+                            DEFAULT_DANCE_STOP_SECONDS,
+                        )
+                    ),
+                    DANCE_DISCONNECT_GRACE_MAX,
+                ),
+            )
+            if not gate.dancing:
+                # 断流时正在累计的“开始确认”不再可信，直接作废，避免重连后
+                # 用断流前的时间戳立刻判定为跳舞。
+                gate.reset(now)
+            elif now - self._disconnected_since >= grace:
+                gate.reset(now)
+                if not self._stop_event.is_set():
+                    log.warning(
+                        "%s 跳舞检测流中断超过 %.0f 秒，无法确认动作，停止自动录制",
+                        self._label(),
+                        grace,
+                    )
+            reading.state = state_override or (
+                "reconnecting" if gate.dancing else "connecting"
+            )
             reading.dancing = gate.dancing
             reading.progress = 0.0
             reading.score = 0.0
-            reading.reason = "正在连接检测流…" if not gate.dancing else "检测流重连中，继续等待跳舞"
+            reading.reason = (
+                "正在连接检测流…"
+                if not gate.dancing
+                else "检测流重连中，继续等待跳舞"
+            )
         return reading
+
+    def _note_loop_state(self, detected: bool, period: float) -> None:
+        if detected and not self._loop_active:
+            log.warning(
+                "%s 检测到循环重播画面（周期 %.1f 秒），已跳过自动录制",
+                self._label(),
+                period,
+            )
+        elif not detected and self._loop_active:
+            log.info("%s 循环重播画面已结束，恢复跳舞检测", self._label())
+        self._loop_active = bool(detected)
 
     # ---------------------------------------------------------------- main run
     def run(self) -> None:
