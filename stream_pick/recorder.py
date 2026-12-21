@@ -7,6 +7,7 @@ import os
 import subprocess
 import threading
 import time
+import uuid
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -97,6 +98,68 @@ def build_ffmpeg_command(
     return cmd
 
 
+MERGEABLE_SEGMENT_REASONS = ("end", "stalled")
+
+
+def group_reconnect_segments(segments: list[SegmentResult]) -> list[list[SegmentResult]]:
+    """把同一会话中因断流连续产生的分段编为一组，供无损合并。
+
+    一个分段如果不是因为断流结束（例如到达时长/大小上限、标题变化、
+    手动停止），它就是这一组的终点；下一段属于新的文件，不再合并。
+    """
+    groups: list[list[SegmentResult]] = []
+    current: list[SegmentResult] = []
+    for segment in segments:
+        if current and (
+            segment.title != current[-1].title
+            or segment.quality != current[-1].quality
+        ):
+            # 标题或画质变化意味着换了一个新的直播版本，不能拼到旧文件里。
+            groups.append(current)
+            current = []
+        current.append(segment)
+        if segment.reason not in MERGEABLE_SEGMENT_REASONS:
+            groups.append(current)
+            current = []
+    if current:
+        groups.append(current)
+    return groups
+
+
+def build_concat_command(
+    ffmpeg_path: Path | str,
+    list_path: Path,
+    output_path: Path,
+    muxer: str = "flv",
+) -> list[str]:
+    """构建把多个同编码分段无损拼成一个文件的 FFmpeg 命令。"""
+    return [
+        str(ffmpeg_path),
+        "-hide_banner",
+        "-nostats",
+        "-loglevel",
+        "error",
+        "-y",
+        "-f",
+        "concat",
+        "-safe",
+        "0",
+        "-i",
+        str(list_path),
+        "-map",
+        "0:v?",
+        "-map",
+        "0:a?",
+        "-c",
+        "copy",
+        "-sn",
+        "-dn",
+        "-f",
+        muxer,
+        str(output_path),
+    ]
+
+
 class RecorderSession(threading.Thread):
     """单个直播间的连续录制会话。由 RoomWorker 启动，同一房间同一时间最多一个。"""
 
@@ -122,6 +185,7 @@ class RecorderSession(threading.Thread):
         self._current_size = 0
         self._session_segments = 0
         self._session_bytes = 0
+        self._completed_segments: list[SegmentResult] = []
         self._segment_started_epoch = 0.0
         self._last_quality_warning = ""
         self._last_info_error_log = 0.0
@@ -360,6 +424,7 @@ class RecorderSession(threading.Thread):
                 with self._lock:
                     self._session_segments += 1
                     self._session_bytes += outcome.size
+                    self._completed_segments.append(finished)
                     self._current_path = None
                     self._current_size = 0
                     self._current_part = 0
@@ -658,7 +723,119 @@ class RecorderSession(threading.Thread):
         except (OSError, ValueError):
             pass
 
+    # -------------------------------------------------- reconnect segment merge
+    def _merge_reconnect_segments(self) -> None:
+        """在一次连续录制会话结束时，把断流重连产生的碎片合并回去。"""
+        if len(self._completed_segments) < 2:
+            return
+        ffmpeg_path = self.manager.ffmpeg_path()
+        if ffmpeg_path is None:
+            return
+        for group in group_reconnect_segments(self._completed_segments):
+            if len(group) >= 2:
+                self._merge_segment_group(group, ffmpeg_path)
+
+    def _merge_segment_group(
+        self,
+        group: list[SegmentResult],
+        ffmpeg_path: Path,
+    ) -> None:
+        paths = [Path(segment.path) for segment in group]
+        if any(not path.is_file() or path.stat().st_size <= 0 for path in paths):
+            log.warning("%s 部分断流分段不存在或为空，保留原分段", self._label())
+            return
+        first = paths[0]
+        suffix = first.suffix.lower().lstrip(".")
+        muxer = OUTPUT_FORMATS.get(suffix)
+        if muxer is None:
+            log.warning("%s 不支持的自动合并格式：.%s，保留原分段", self._label(), suffix)
+            return
+        old_total = sum(int(segment.size) for segment in group)
+        token = uuid.uuid4().hex
+        list_path = first.parent / f".merge-{token}.txt"
+        temp_path = first.parent / f".merge-{token}{first.suffix}"
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+        try:
+            with list_path.open("w", encoding="utf-8") as handle:
+                for path in paths:
+                    escaped = path.resolve().as_posix().replace("'", "'\\''")
+                    handle.write(f"file '{escaped}'\n")
+            cmd = build_concat_command(ffmpeg_path, list_path, temp_path, muxer)
+            proc = subprocess.run(
+                cmd,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                creationflags=creationflags,
+                timeout=600,
+            )
+            if (
+                proc.returncode != 0
+                or not temp_path.is_file()
+                or temp_path.stat().st_size <= 0
+            ):
+                tail = proc.stderr.decode("utf-8", errors="replace").strip()[-300:]
+                log.warning(
+                    "%s 断流分段自动合并失败，保留原分段%s",
+                    self._label(),
+                    f"：{tail}" if tail else "",
+                )
+                return
+            merged_size = temp_path.stat().st_size
+            if merged_size < int(old_total * 0.9):
+                log.warning(
+                    "%s 断流分段自动合并结果明显偏小，保留原分段",
+                    self._label(),
+                )
+                return
+            os.replace(temp_path, first)
+        except Exception as exc:  # noqa: BLE001 - 合并失败不能影响已录制文件
+            log.warning("%s 断流分段自动合并失败，保留原分段：%s", self._label(), exc)
+            return
+        finally:
+            for leftover in (list_path, temp_path):
+                try:
+                    leftover.unlink(missing_ok=True)
+                except OSError:
+                    pass
+
+        removed_files = 0
+        removed_bytes = 0
+        for path, segment in zip(paths[1:], group[1:]):
+            try:
+                path.unlink()
+            except OSError as exc:
+                log.warning("%s 无法删除已合并分段 %s：%s", self._label(), path.name, exc)
+                continue
+            removed_files += 1
+            removed_bytes += int(segment.size)
+        # 第一段被合并结果覆盖；其余成功删除的分段从文件数和字节数中扣掉。
+        size_delta = merged_size - int(group[0].size) - removed_bytes
+        with self._lock:
+            self._session_segments = max(0, self._session_segments - removed_files)
+            self._session_bytes = max(0, self._session_bytes + size_delta)
+        self.manager.record_merge(
+            room_id=self.room_id,
+            merged_path=str(first),
+            removed_files=removed_files,
+            size_delta=size_delta,
+        )
+        log.info(
+            "%s 已把 %s 个断流分段合并为一个视频：%s（%s）",
+            self._label(),
+            len(group),
+            first,
+            human_size(merged_size),
+        )
+        if removed_files < len(group) - 1:
+            log.warning(
+                "%s 自动合并后有 %s 个旧分段未能删除，请检查磁盘权限",
+                self._label(),
+                len(group) - 1 - removed_files,
+            )
+
     def _finalize(self) -> None:
+        self._merge_reconnect_segments()
         if not self._exit_reason:
             if self._stop_reason_code:
                 self._exit_reason = STOP_REASON_LABELS.get(self._stop_reason_code, "录制已停止")

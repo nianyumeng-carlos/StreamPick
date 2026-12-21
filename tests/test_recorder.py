@@ -1,7 +1,38 @@
 import unittest
+import threading
+from types import SimpleNamespace
+from unittest.mock import patch
 from pathlib import Path
 
-from stream_pick.recorder import build_ffmpeg_command
+from stream_pick.models import SegmentResult
+from stream_pick.recorder import (
+    RecorderSession,
+    build_concat_command,
+    build_ffmpeg_command,
+    group_reconnect_segments,
+)
+
+
+def make_segment(
+    part: int,
+    reason: str,
+    path: str = "",
+    title: str = "测试",
+    quality: str = "蓝光",
+) -> SegmentResult:
+    return SegmentResult(
+        path=path or f"part-{part}.flv",
+        room_id="1",
+        part=part,
+        title=title,
+        started_at=0.0,
+        ended_at=1.0,
+        size=100,
+        quality=quality,
+        cdn="TX",
+        scheme="https",
+        reason=reason,
+    )
 
 
 class RecorderCommandTests(unittest.TestCase):
@@ -37,6 +68,121 @@ class RecorderCommandTests(unittest.TestCase):
     def test_no_proxy_option_by_default(self) -> None:
         cmd = build_ffmpeg_command("ffmpeg", "u", Path("o.flv"))
         self.assertNotIn("-http_proxy", cmd)
+
+    def test_concat_command_uses_copy(self) -> None:
+        cmd = build_concat_command("ffmpeg", Path("list.txt"), Path("merged.flv"), "flv")
+        self.assertEqual(cmd[0], "ffmpeg")
+        self.assertIn("concat", cmd)
+        self.assertEqual(cmd[cmd.index("-c") + 1], "copy")
+        self.assertEqual(cmd[-2], "flv")
+        self.assertEqual(cmd[-1], "merged.flv")
+
+
+class ReconnectMergeTests(unittest.TestCase):
+    def test_groups_drop_parts_until_intentional_split(self) -> None:
+        segments = [
+            make_segment(1, "end"),
+            make_segment(2, "end"),
+            make_segment(3, "duration_limit"),
+            make_segment(4, "stalled"),
+            make_segment(5, "stop"),
+        ]
+        groups = group_reconnect_segments(segments)
+        self.assertEqual([[s.part for s in group] for group in groups], [[1, 2, 3], [4, 5]])
+
+    def test_title_change_starts_new_file(self) -> None:
+        groups = group_reconnect_segments([
+            make_segment(1, "end"),
+            make_segment(2, "title_changed"),
+            make_segment(3, "stop"),
+        ])
+        self.assertEqual([[s.part for s in group] for group in groups], [[1, 2], [3]])
+
+    def test_title_or_quality_change_between_parts_is_not_merged(self) -> None:
+        groups = group_reconnect_segments([
+            make_segment(1, "end", title="标题旧"),
+            make_segment(2, "stop", title="标题新"),
+        ])
+        self.assertEqual([[s.part for s in group] for group in groups], [[1], [2]])
+        groups = group_reconnect_segments([
+            make_segment(1, "end", quality="蓝光"),
+            make_segment(2, "stop", quality="超清"),
+        ])
+        self.assertEqual([[s.part for s in group] for group in groups], [[1], [2]])
+
+    def test_merge_group_replaces_first_file_and_updates_stats(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            first = root / "part-001.flv"
+            second = root / "part-002.flv"
+            first.write_bytes(b"AAA")
+            second.write_bytes(b"BBBB")
+            session = RecorderSession.__new__(RecorderSession)
+            session.room_id = "1"
+            session._lock = threading.RLock()
+            session._info = SimpleNamespace(streamer="主播", title="测试")
+            session._session_segments = 2
+            session._session_bytes = 7
+            calls = []
+            session.manager = SimpleNamespace(
+                room_name=lambda room_id: "主播",
+                record_merge=lambda **kwargs: calls.append(kwargs),
+            )
+            group = [
+                make_segment(1, "end", str(first)),
+                make_segment(2, "stop", str(second)),
+            ]
+            group[0].size = 3
+            group[1].size = 4
+
+            def fake_run(cmd, **kwargs):
+                Path(cmd[-1]).write_bytes(b"AAABBBB")
+                return SimpleNamespace(returncode=0, stderr=b"")
+
+            with patch("stream_pick.recorder.subprocess.run", side_effect=fake_run):
+                session._merge_segment_group(group, Path("ffmpeg"))
+
+            self.assertEqual(first.read_bytes(), b"AAABBBB")
+            self.assertFalse(second.exists())
+            self.assertEqual(session._session_segments, 1)
+            self.assertEqual(session._session_bytes, 7)
+            self.assertEqual(calls[0]["removed_files"], 1)
+            self.assertEqual(calls[0]["size_delta"], 0)
+
+    def test_failed_merge_keeps_original_parts(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            first = root / "part-001.flv"
+            second = root / "part-002.flv"
+            first.write_bytes(b"AAA")
+            second.write_bytes(b"BBBB")
+            session = RecorderSession.__new__(RecorderSession)
+            session.room_id = "1"
+            session._lock = threading.RLock()
+            session._info = SimpleNamespace(streamer="主播", title="测试")
+            session._session_segments = 2
+            session._session_bytes = 7
+            calls = []
+            session.manager = SimpleNamespace(
+                room_name=lambda room_id: "主播",
+                record_merge=lambda **kwargs: calls.append(kwargs),
+            )
+            group = [
+                make_segment(1, "end", str(first)),
+                make_segment(2, "stop", str(second)),
+            ]
+            with patch(
+                "stream_pick.recorder.subprocess.run",
+                return_value=SimpleNamespace(returncode=1, stderr=b"bad"),
+            ):
+                session._merge_segment_group(group, Path("ffmpeg"))
+            self.assertEqual(first.read_bytes(), b"AAA")
+            self.assertEqual(second.read_bytes(), b"BBBB")
+            self.assertEqual(calls, [])
 
 
 if __name__ == "__main__":

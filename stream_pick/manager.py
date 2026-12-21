@@ -1068,6 +1068,26 @@ class RecorderManager:
             reason=result.reason,
         )
 
+    def record_merge(
+        self,
+        *,
+        room_id: str,
+        merged_path: str,
+        removed_files: int,
+        size_delta: int,
+    ) -> None:
+        """断流分段合并后修正界面统计，不重复计为一个新文件。"""
+        with self._lock:
+            self._stats["files"] = max(0, self._stats["files"] - max(0, removed_files))
+            self._stats["bytes"] = max(0, self._stats["bytes"] + int(size_delta))
+        self.emit(
+            "segments_merged",
+            room_id=room_id,
+            path=merged_path,
+            removed_files=max(0, removed_files),
+            bytes=max(0, int(size_delta)),
+        )
+
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
             settings = replace(self.config.settings)
