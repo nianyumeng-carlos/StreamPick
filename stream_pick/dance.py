@@ -322,6 +322,15 @@ class DanceGate:
 class DanceDetector:
     """融合音频节拍、姿态周期性和画面运动量计算跳舞分数。"""
 
+    JOINT_MIN_VISIBILITY = 0.35
+    LEG_MIN_VISIBILITY = 0.50
+    POSE_MAX_GAP_SECONDS = 0.75
+    POSE_SCALE_JUMP_RATIO = 0.65
+    POSE_ANCHOR_JUMP = 0.15
+    MIN_TORSO_DROP = 0.07
+    MIN_KNEE_DROP = 0.03
+    MIN_ANKLE_DROP = 0.10
+
     # 关节权重：手腕和手臂动作占主导，头肩/髋部/腿部辅助。
     # 直播间常是半身近景，因此不强制要求髋部或腿部可见。
     JOINT_WEIGHTS = {
@@ -393,6 +402,8 @@ class DanceDetector:
         }
         self._last_pose: dict[int, tuple[float, float]] | None = None
         self._last_pose_time = 0.0
+        self._pose_legs_visible = False
+        self._last_shoulder: tuple[float, float, float, float] | None = None
         self._last_frame_gray = None
         self._last_frame_time = 0.0
         self._last_audio_time = 0.0
@@ -465,6 +476,8 @@ class DanceDetector:
         """硬切后清空姿态运动证据，避免把换镜跳变算成舞蹈动作。"""
         self._last_pose = None
         self._last_pose_time = 0.0
+        self._pose_legs_visible = False
+        self._last_shoulder = None
         self._pose_speed = 0.0
         for queue in self._signals.values():
             queue.clear()
@@ -653,17 +666,34 @@ class DanceDetector:
                 if value is not None
             }
 
-        def joint(index: int) -> tuple[float, float] | None:
+        def joint(
+            index: int, min_visibility: float | None = None
+        ) -> tuple[float, float] | None:
             value = source.get(index)
             if value is None or len(value) < 2:
                 return None
             visibility = float(value[2]) if len(value) > 2 else 1.0
-            if visibility < 0.25:
+            required = (
+                self.LEG_MIN_VISIBILITY
+                if min_visibility is None and index in (25, 26, 27, 28)
+                else self.JOINT_MIN_VISIBILITY
+                if min_visibility is None
+                else min_visibility
+            )
+            if visibility < required:
                 return None
-            return float(value[0]), float(value[1])
+            x, y = float(value[0]), float(value[1])
+            if index in (25, 26, 27, 28) and not (-0.05 <= y <= 1.05):
+                return None
+            return x, y
 
         shoulders_l, shoulders_r = joint(11), joint(12)
         hips_l, hips_r = joint(23), joint(24)
+        knees_l, knees_r = joint(25), joint(26)
+        ankles_l, ankles_r = joint(27), joint(28)
+        legs_visible = any(
+            point is not None for point in (knees_l, knees_r, ankles_l, ankles_r)
+        )
         shoulder_parts = [item for item in (shoulders_l, shoulders_r) if item is not None]
         hip_parts = [item for item in (hips_l, hips_r) if item is not None]
         if not shoulder_parts:
@@ -689,7 +719,24 @@ class DanceDetector:
             shoulder_width = math.hypot(
                 shoulders_l[0] - shoulders_r[0], shoulders_l[1] - shoulders_r[1]
             )
-        scale = max(shoulder_width, torso * 0.6, 0.08)
+        scale = max(shoulder_width, torso * 0.6, 0.10)
+        # 连麦分屏/圆形贴纸/PK 小窗里，MediaPipe 经常在只有头肩的画面中
+        # “补”出几乎没有纵向跨度、或位置仍停留在肩部附近的腿。仅靠
+        # visibility 不能可靠排除这些幻影腿，还要做人体几何检查：
+        # 躯干应向下延伸，至少一侧膝盖必须落在髋部下方足够远处。
+        # 很多正常舞蹈构图会裁掉脚踝甚至小腿下段（脚踝不可见或 y>1），
+        # 因此不强制要求脚踝可见，膝盖的躯干相对位移同样能证明身体在跳。
+        visible_knees = [item for item in (knees_l, knees_r) if item is not None]
+        if hip_parts and legs_visible and visible_knees:
+            torso_drop = hip_mid[1] - shoulder_mid[1]
+            if (
+                torso_drop < self.MIN_TORSO_DROP
+                or max(item[1] for item in visible_knees)
+                < hip_mid[1] + self.MIN_KNEE_DROP
+            ):
+                legs_visible = False
+        else:
+            legs_visible = False
 
         joints: dict[int, tuple[float, float]] = {}
         for index in self.JOINT_WEIGHTS:
@@ -703,11 +750,34 @@ class DanceDetector:
 
         now = float(timestamp)
         with self._lock:
+            previous_shoulder = self._last_shoulder
+            if previous_shoulder is not None:
+                prev_x, prev_y, prev_scale = previous_shoulder[:3]
+                # 镜头切换、PK 分屏成员替换或缩放特效会让关键点整体跳变。
+                # 这种“跟踪目标跳变”不是人在动，必须清空短时动作证据。
+                scale_ratio = scale / max(prev_scale, 1e-6)
+                if (
+                    math.hypot(shoulder_mid[0] - prev_x, shoulder_mid[1] - prev_y)
+                    > self.POSE_ANCHOR_JUMP
+                    or scale_ratio > 1.0 / self.POSE_SCALE_JUMP_RATIO
+                    or scale_ratio < self.POSE_SCALE_JUMP_RATIO
+                ):
+                    self._clear_pose_motion_locked()
+            self._last_shoulder = (shoulder_mid[0], shoulder_mid[1], scale, now)
             speed = 0.0
             previous = self._last_pose
             previous_time = self._last_pose_time
             gap = now - previous_time
-            if previous and 0.03 <= gap <= 1.2:
+            if gap > self.POSE_MAX_GAP_SECONDS:
+                self._clear_pose_motion_locked()
+                self._last_shoulder = (
+                    shoulder_mid[0],
+                    shoulder_mid[1],
+                    scale,
+                    now,
+                )
+                previous = None
+            if previous and 0.03 <= gap <= self.POSE_MAX_GAP_SECONDS:
                 weighted_speed = 0.0
                 weight_sum = 0.0
                 for index, weight in self.JOINT_WEIGHTS.items():
@@ -722,11 +792,12 @@ class DanceDetector:
                     speed = min(4.0, weighted_speed / weight_sum)
             else:
                 speed = 0.0
-            if gap > 1.2:
+            if gap > self.POSE_MAX_GAP_SECONDS:
                 self._pose_speed *= 0.5
             self._pose_speed = 0.65 * self._pose_speed + 0.35 * speed
             self._last_pose = joints
             self._last_pose_time = now
+            self._pose_legs_visible = legs_visible
 
             def push(name: str, value: float | None) -> None:
                 if value is not None:
@@ -781,6 +852,8 @@ class DanceDetector:
                 queue.clear()
             self._last_pose = None
             self._last_pose_time = 0.0
+            self._pose_legs_visible = False
+            self._last_shoulder = None
             self._last_frame_gray = None
             self._last_frame_time = 0.0
             self._last_audio_time = 0.0
@@ -1012,8 +1085,9 @@ class DanceDetector:
             generic_sync = 0.0
             beat_sync = 0.0
             body_visible = bool(
-                self._last_pose
-                and any(index in self._last_pose for index in (23, 24, 25, 26, 27, 28))
+                pose_visible
+                and self._pose_legs_visible
+                and self._last_pose
             )
             if pose_visible:
                 pose_amplitude, arm_amp, body_amp, leg_amp = (
@@ -1098,7 +1172,11 @@ class DanceDetector:
                 else:
                     reason = "未检测到稳定的音乐节拍"
             elif visual_display < 0.18:
-                reason = "未识别到完整人体动作" if not pose_visible else "画面动作不足"
+                reason = (
+                    "未识别到完整人体动作"
+                    if (not pose_visible or not self._pose_legs_visible)
+                    else "画面动作不足"
+                )
             elif pose_visible:
                 reason = "节拍与人体舞蹈动作同步"
             elif not pose_available:

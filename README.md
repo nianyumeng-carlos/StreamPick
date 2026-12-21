@@ -1,6 +1,6 @@
 # 拾流 StreamPick
 
-一款面向 Windows 的多平台直播自动录播工具。产品形态参考 BililiveRecorder：添加直播间后定时检查开播状态，开播自动录制、下播自动停止，支持分段、断流重连、代理、系统托盘与命令行。1.1 版本新增“仅跳舞时录制”，1.2 版本在原有虎牙支持之上整合了斗鱼、B站、抖音、TikTok、YouTube、快手、小红书和 PandaTV（检测 + 停服提示）；1.3 版本正式更名为“拾流 / StreamPick”，1.3.1 版本启用全新的“双色行书”应用图标；1.4 版本把用户配置迁移到 `%APPDATA%\StreamPick\`，更新程序时不再丢失直播间列表。
+一款面向 Windows 的多平台直播自动录播工具。产品形态参考 BililiveRecorder：添加直播间后定时检查开播状态，开播自动录制、下播自动停止，支持分段、断流重连、代理、系统托盘与命令行。1.1 版本新增“仅跳舞时录制”，1.2 版本在原有虎牙支持之上整合了斗鱼、B站、抖音、TikTok、YouTube、快手、小红书和 PandaTV（检测 + 停服提示）；1.3 版本正式更名为“拾流 / StreamPick”，1.3.1 版本启用全新的“双色行书”应用图标；1.4 版本把用户配置迁移到 `%APPDATA%\StreamPick\`，更新程序时不再丢失直播间列表；1.4.2 版本加强仅跳舞模式的人体关键点校验，避免把连麦分屏与近景聊天误判为跳舞。
 
 [下载 Release](https://github.com/nianyumeng-carlos/StreamPick/releases) · [MIT License](LICENSE)
 
@@ -43,7 +43,7 @@
 
 ### 使用发布包
 
-1. 解压 `StreamPick-1.4.1-win64.zip`，双击 `StreamPick.exe`。
+1. 解压 `StreamPick-1.4.2-win64.zip`，双击 `StreamPick.exe`。
 2. 确保系统中有 FFmpeg：
    - 程序会自动在 `PATH`、程序目录、WinGet、Chocolatey、Scoop 等位置查找 `ffmpeg.exe`；
    - 也可以把 `ffmpeg.exe` 放在 `StreamPick.exe` 同目录，或下载 [FFmpeg](https://www.gyan.dev/ffmpeg/builds/) 后在“设置 → FFmpeg”里指定；
@@ -237,7 +237,7 @@ StreamPick/
 │  ├─ cli.py                    命令行实现
 │  ├─ gui/                      Tkinter 深色界面（直播间/设置/日志/对话框）
 │  └─ ffmpeg_utils.py           FFmpeg 自动查找与版本探测
-├─ tests/                       单元测试（82 项）
+├─ tests/                       单元测试（94 项）
 ├─ assets/                      应用图标
 ├─ docs/screenshots/            README 截图
 └─ scripts/build.ps1            PyInstaller 打包脚本
@@ -254,7 +254,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build.ps1
 .\scripts\build.ps1 -BundleFfmpeg
 ```
 
-打包脚本会生成 `release\StreamPick\`（含 `StreamPick.exe`、`stream-pick.exe`、README 和截图）以及 `release\StreamPick-1.4.1-win64.zip`。组装发布目录时只会覆盖程序文件、README、LICENSE 和 docs，会保留已有的 `recordings\`、`config.json` 与日志，避免重新打包误删用户数据。发布包打包了 MediaPipe、OpenCV、Streamlink、yt-dlp、xhshow，可执行文件和压缩包体积较大；程序运行时会先解压到 `C:\Users\Public\StreamPick\runtime`。默认不内嵌 FFmpeg，以控制体积；可用 `-BundleFfmpeg` 或手动将 `ffmpeg.exe` 放入发布目录。
+打包脚本会生成 `release\StreamPick\`（含 `StreamPick.exe`、`stream-pick.exe`、README 和截图）以及 `release\StreamPick-1.4.2-win64.zip`。组装发布目录时只会覆盖程序文件、README、LICENSE 和 docs，会保留已有的 `recordings\`、`config.json` 与日志，避免重新打包误删用户数据。发布包打包了 MediaPipe、OpenCV、Streamlink、yt-dlp、xhshow，可执行文件和压缩包体积较大；程序运行时会先解压到 `C:\Users\Public\StreamPick\runtime`。默认不内嵌 FFmpeg，以控制体积；可用 `-BundleFfmpeg` 或手动将 `ffmpeg.exe` 放入发布目录。
 
 > 注意：打包脚本保存为 UTF-8 with BOM，以确保 Windows PowerShell 5.1 正确解析中文提示；如果编辑后 BOM 丢失，脚本可能因编码问题启动失败。
 
@@ -270,11 +270,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build.ps1
 - 1.3.3 继续清理旧品牌残留：空房间页、添加房间预览和头像默认占位统一改用拾流图标或“拾”字，设置页的路径预览改用平台无关的“主播昵称”。
 - 1.4.0 新增用户级配置：打包版默认配置与日志保存到 `%APPDATA%\StreamPick\`，升级或移动程序目录不再丢失直播间列表；首次启动自动迁移 exe 同目录的旧 `config.json` 并将相对录制目录固定为旧位置的绝对路径，新安装默认录制目录为 `Videos\StreamPick\recordings`。
 - 1.4.1 移除直播间列表卡片、添加直播间预览和编辑直播间对话框里根据主播名生成的占位头像，避免把平台首字图标误当成真实主播头像；界面直接显示平台、房间号、画质和线路信息。
+- 1.4.2 修复仅跳舞模式把连麦 PK / 分屏近景误判为跳舞：提高膝踝关键点置信度门槛，增加髋部—膝盖几何校验，过滤 MediaPipe 在无明显腿部画面中补出的“幻影腿”；目标位置或肩宽尺度突变、姿态数据长时间缺失时清空短时动作证据。脚踝被画面裁掉的真实大半身舞蹈仍可触发。
 - 提供命令行子命令和 JSON 输出，便于自动化。
 
 ## 验证情况
 
-- 单元测试：91 项全部通过（平台解析、虎牙 WUP 签名与回退、多平台适配器、TikTok Webcast 解析、配置、用户配置迁移、命名、录制器、管理器、跳舞检测评分与状态机）。合成检测测试验证了有节拍与周期性动作时的高分、有音乐但静止时的低分、无声画面不触发、12 秒循环重播被识别并压零、硬切后视觉运动清零，以及陈旧检测读数在超时后停止录制；真实直播画面无法用单元测试完全模拟。
+- 单元测试：94 项全部通过（平台解析、虎牙 WUP 签名与回退、多平台适配器、TikTok Webcast 解析、配置、用户配置迁移、命名、录制器、管理器、跳舞检测评分与状态机）。合成检测测试验证了有节拍与周期性动作时的高分、有音乐但静止时的低分、无声画面不触发、12 秒循环重播被识别并压零、硬切后视觉运动清零，以及陈旧检测读数在超时后停止录制；还覆盖了低置信度腿部、分屏幻影腿与脚踝出画但仍在跳舞的场景；真实直播画面无法用单元测试完全模拟。
 - 多平台实测（有网环境）：
   - 斗鱼 `douyu:9999` 直播中，解析到 5 条流/5 种画质；
   - B站 `bilibili:6` 直播中，解析到 HLS；
@@ -287,6 +288,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build.ps1
 - 虎牙真实录制：房间 998 使用 WUP 签名连续录制 34 秒无断流，生成单个 FLV（2,186,386 字节，ffprobe 时长 39.8 秒，H.264 2560×1440 + AAC）。
 - 仅跳舞检测实测（75 秒 × 7 个直播间，低画质检测流）：正样本 880351 检测为 dancing 102/107 行，评分均值 0.752、最高 0.924；用户提供的 154928、578542、673958、29102125 在最终门控下均未误触发（0 行）。端到端测试中，880351 约 5 秒确认后自动从低画质检测切换为蓝光8M/TX/https 正式录制，生成约 14 MB 的 FLV 文件，事件顺序为 `recording_started → segment_started → segment_recorded → recording_stopped`。
 - 误录修复回归：用户反馈的两段非跳舞录播文件（47.5 秒与 173.25 秒）离线回放均不再进入自动录制状态；检测器识别出 13.50 秒循环重播周期，并将画面运动评分压到 0。仍需注意：循环重播检测需要约 17–20 秒建立指纹，极短或高变换的伪装轮播仍可能漏判。
+- 1.4.2 误判修复回归：用户本次指出的 7 段 673958 录播（PK 连麦、分屏、近景聊天，最长 124.3 秒）离线回放最高分 0.430，均低于标准开始阈值 0.54，不再触发；真实全身舞蹈样本（237587 193816）前 45 秒得分均值 0.492、最高 1.0、最长连续超阈值 20.25 秒，检测能力保留；实时监听 673958 35 秒未生成录制文件。
 - 仅跳舞检测/虎牙 WUP 的更多校准细节见 git 历史与前一版本发布说明。
 - 已知限制汇总：YouTube 常需 cookies；TikTok 需代理且接口非公开稳定协议；快手支持有限；小红书受签名/风控影响；PandaTV 已停服；仅跳舞模式并非 100% 准确，纯近景舞蹈可能漏判。
 

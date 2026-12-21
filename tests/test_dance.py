@@ -214,6 +214,13 @@ def _upper_body(phase, *, animate, with_hips=False):
         sway = 0.08 * math.sin(phase) if animate else 0.0
         points[23] = (0.43 + sway, 0.68, 0.8)
         points[24] = (0.57 + sway, 0.68, 0.8)
+        # 自动“仅跳舞”模式现在要求能看到低置信度腿部的真实躯干/腿部动作，
+        # 这里补上膝、踝点，模拟完整的站姿舞蹈。
+        knee_sway = 0.06 * math.sin(phase) if animate else 0.0
+        points[25] = (0.44 + knee_sway, 0.84, 0.8)
+        points[26] = (0.56 + knee_sway, 0.84, 0.8)
+        points[27] = (0.43 + knee_sway, 0.98, 0.8)
+        points[28] = (0.57 + knee_sway, 0.98, 0.8)
     return points
 
 
@@ -249,6 +256,68 @@ class DetectorTests(unittest.TestCase):
         self.assertLess(reading.score, 0.2)
         self.assertLess(reading.pose_score, 0.2)
         self.assertTrue(reading.pose_visible)
+
+    def test_dance_with_feet_cropped_out_still_counts_as_body_motion(self):
+        detector = DanceDetector(enable_pose=False)
+        detector.ingest_audio(_beat_audio_bytes())
+        now = time.monotonic()
+        for index in range(24):
+            phase = 2 * math.pi * 1.0 * (index * 0.25)
+            points = _upper_body(phase, animate=True, with_hips=True)
+            # 竖屏/半身偏下的舞蹈构图常把脚踝裁出画面，脚踝置信度会很低。
+            for joint_index in (27, 28):
+                x, _y, _visibility = points[joint_index]
+                points[joint_index] = (x, 1.10, 0.15)
+            detector.ingest_pose(points, now - (23 - index) * 0.25)
+        reading = None
+        for _ in range(4):
+            reading = detector.reading(now + 0.01)
+        detector.close()
+        self.assertGreater(reading.score, 0.6)
+        self.assertGreater(reading.pose_score, 0.7)
+        self.assertTrue(reading.pose_body_visible)
+
+    def test_closeup_with_only_low_confidence_legs_does_not_trigger(self):
+        detector = DanceDetector(enable_pose=False)
+        detector.ingest_audio(_beat_audio_bytes())
+        now = time.monotonic()
+        for index in range(24):
+            phase = 2 * math.pi * 1.0 * (index * 0.25)
+            points = _upper_body(phase, animate=True, with_hips=True)
+            # 模拟 673958 PK 连麦/圆形贴纸近景：髋部可见，但膝盖和脚踝
+            # 只有 0.2~0.35 的媒体 Pipe 置信度（并非真实出现在画面里）。
+            for joint_index in (25, 26, 27, 28):
+                x, y, _visibility = points[joint_index]
+                points[joint_index] = (x, y, 0.30)
+            detector.ingest_pose(points, now - (23 - index) * 0.25)
+        reading = detector.reading(now + 0.01)
+        self.assertLess(reading.score, 0.2)
+        self.assertLess(reading.pose_score, 0.2)
+        self.assertFalse(reading.pose_body_visible)
+
+    def test_pk_grid_phantom_legs_with_high_confidence_do_not_trigger(self):
+        detector = DanceDetector(enable_pose=False)
+        detector.ingest_audio(_beat_audio_bytes())
+        now = time.monotonic()
+        for index in range(24):
+            phase = 2 * math.pi * 1.0 * (index * 0.25)
+            points = _upper_body(phase, animate=True, with_hips=True)
+            # 模拟 673958 顶部聊天栏/底部一排小头像分屏：头肩、髋、膝、踝
+            # 都挤在画面底部一条窄带里，MediaPipe 却给出很高的置信度。
+            # 膝盖和脚踝没有合理的纵向人体几何，不能当作真实腿部证据。
+            points[11] = (0.40, 0.80, 0.90)
+            points[12] = (0.60, 0.80, 0.90)
+            points[23] = (0.44, 0.86, 0.90)
+            points[24] = (0.56, 0.86, 0.90)
+            points[25] = (0.45, 0.88, 0.90)
+            points[26] = (0.55, 0.88, 0.90)
+            points[27] = (0.44, 0.92, 0.90)
+            points[28] = (0.56, 0.92, 0.90)
+            detector.ingest_pose(points, now - (23 - index) * 0.25)
+        reading = detector.reading(now + 0.01)
+        self.assertLess(reading.score, 0.2)
+        self.assertLess(reading.pose_score, 0.2)
+        self.assertFalse(reading.pose_body_visible)
 
     def test_static_person_with_music_does_not_score(self):
         reading = self._run_detector(False, with_hips=True)
