@@ -6,6 +6,7 @@ build/
 dist/
 release/
 .smoke/
+.inspect/
 config.json
 logs/
 recordings/

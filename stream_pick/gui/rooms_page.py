@@ -57,6 +57,7 @@ class RoomCard:
         self._last_data = self.data
         self._last_settings = settings
         self._pending_action: str | None = None
+        self._pending_after_id: str | None = None
         self._last_width = 0
         self._progress_ratio: float | None = None
 
@@ -341,8 +342,25 @@ class RoomCard:
         elif self.dance_label.winfo_manager() == "pack":
             self.dance_label.pack_forget()
 
+        self._settle_pending(is_recording)
         self._update_primary(status, live_status, is_recording)
         self._update_recording(data, settings, is_recording)
+
+    def _clear_pending(self) -> None:
+        self._pending_action = None
+        after_id = self._pending_after_id
+        self._pending_after_id = None
+        if after_id is not None:
+            try:
+                self.outer.after_cancel(after_id)
+            except tk.TclError:
+                pass
+
+    def _settle_pending(self, is_recording: bool) -> None:
+        if self._pending_action == "start" and is_recording:
+            self._clear_pending()
+        elif self._pending_action == "stop" and not is_recording:
+            self._clear_pending()
 
     def _update_primary(self, status: str, live_status: str, is_recording: bool) -> None:
         if self._pending_action is not None:
@@ -431,7 +449,7 @@ class RoomCard:
             else:
                 self.manager.start_recording(room_id)
         except Exception as exc:  # noqa: BLE001
-            self._pending_action = None
+            self._clear_pending()
             self._update_primary(
                 str(self.data.get("status") or ""),
                 str(self.data.get("live_status") or ""),
@@ -439,10 +457,11 @@ class RoomCard:
             )
             messagebox.showerror("操作失败", str(exc), parent=self.outer.winfo_toplevel())
             return
-        self.after(1500, self._finish_pending)
+        self._pending_after_id = self.outer.after(1500, self._finish_pending)
         self.app.request_snapshot()
 
     def _finish_pending(self) -> None:
+        self._pending_after_id = None
         self._pending_action = None
         try:
             if not self.outer.winfo_exists():
