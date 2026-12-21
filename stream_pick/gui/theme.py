@@ -53,18 +53,6 @@ COLORS = {
     "yellow": YELLOW,
 }
 
-AVATAR_COLORS = [
-    "#FF8A1F",
-    "#4AA8FF",
-    "#38D391",
-    "#B992FF",
-    "#FF5E6C",
-    "#FFC857",
-    "#4FD1C5",
-    "#F472B6",
-]
-
-
 def font(size: int = 10, weight: str = "normal") -> tuple[str, int, str]:
     return (FONT_FAMILY, size, weight)
 

@@ -29,7 +29,7 @@ from .theme import (
     apply_dark_titlebar,
     font,
 )
-from .widgets import center_window, draw_avatar, open_path, truncate
+from .widgets import center_window, open_path, truncate
 
 AUTO_LABEL = "自动选择"
 RECORD_MODE_ALWAYS = "全程录制"
@@ -112,14 +112,10 @@ class AddRoomDialog(tk.Toplevel):
         preview.pack(fill="x")
         inner = tk.Frame(preview, bg=CARD)
         inner.pack(fill="x", padx=16, pady=14)
-        self.avatar = tk.Canvas(
-            inner, width=52, height=52, bg=CARD, highlightthickness=0
-        )
-        self.avatar.grid(row=0, column=0, rowspan=3, sticky="nw", padx=(0, 14))
         self.name_label = tk.Label(
             inner, text="等待查询", bg=CARD, fg=TEXT, font=font(12, "bold"), anchor="w"
         )
-        self.name_label.grid(row=0, column=1, sticky="w")
+        self.name_label.grid(row=0, column=0, sticky="w")
         self.title_label = tk.Label(
             inner,
             text="查询后在这里预览主播与直播状态",
@@ -128,13 +124,13 @@ class AddRoomDialog(tk.Toplevel):
             font=font(10),
             anchor="w",
             justify="left",
-            wraplength=410,
+            wraplength=470,
         )
-        self.title_label.grid(row=1, column=1, sticky="w", pady=(5, 4))
+        self.title_label.grid(row=1, column=0, sticky="w", pady=(5, 4))
         self.meta_label = tk.Label(
             inner, text="房间号 —", bg=CARD, fg=MUTED, font=font(9), anchor="w"
         )
-        self.meta_label.grid(row=2, column=1, sticky="w")
+        self.meta_label.grid(row=2, column=0, sticky="w")
         self.status_pill = tk.Label(
             inner,
             text="",
@@ -144,9 +140,8 @@ class AddRoomDialog(tk.Toplevel):
             padx=8,
             pady=2,
         )
-        self.status_pill.grid(row=0, column=2, sticky="ne", padx=(8, 0))
-        inner.grid_columnconfigure(1, weight=1)
-        draw_avatar(self.avatar, "拾", "0")
+        self.status_pill.grid(row=0, column=1, sticky="ne", padx=(8, 0))
+        inner.grid_columnconfigure(0, weight=1)
 
         # 偏好
         tk.Label(
@@ -285,7 +280,6 @@ class AddRoomDialog(tk.Toplevel):
         threading.Thread(target=worker, name="gui-resolve-room", daemon=True).start()
 
     def _reset_preview(self) -> None:
-        draw_avatar(self.avatar, "直", "0")
         self.name_label.configure(text="等待查询")
         self.title_label.configure(text="查询后在这里预览主播与直播状态")
         self.meta_label.configure(text="房间号 —")
@@ -317,7 +311,6 @@ class AddRoomDialog(tk.Toplevel):
         status_text, color = _status_palette(info.status)
         platform = platform_info(info.platform)
         native = info.native_id or room_native_id(info.room_id)
-        draw_avatar(self.avatar, platform.glyph or name, info.room_id)
         self.name_label.configure(text=truncate(name, 28))
         self.title_label.configure(text=truncate(info.title or "（无标题）", 46))
         self.meta_label.configure(
@@ -435,10 +428,7 @@ class EditRoomDialog(tk.Toplevel):
 
         head = tk.Frame(wrap, bg=BG)
         head.pack(fill="x")
-        avatar = tk.Canvas(head, width=52, height=52, bg=BG, highlightthickness=0)
-        avatar.pack(side="left", padx=(0, 14))
         platform = platform_info(room_platform(self.room_id))
-        draw_avatar(avatar, platform.glyph or data.get("streamer") or "直", self.room_id)
         title_box = tk.Frame(head, bg=BG)
         title_box.pack(side="left", fill="x", expand=True)
         tk.Label(

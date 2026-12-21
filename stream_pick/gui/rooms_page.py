@@ -27,7 +27,7 @@ from .theme import (
     YELLOW,
     font,
 )
-from .widgets import ScrollableFrame, draw_avatar, open_path, truncate
+from .widgets import ScrollableFrame, open_path, truncate
 
 FILTERS = [
     ("all", "全部"),
@@ -56,8 +56,6 @@ class RoomCard:
         self.data = dict(data)
         self._last_data = self.data
         self._last_settings = settings
-        self._last_streamer: str | None = None
-        self._last_room_id: str = ""
         self._pending_action: str | None = None
         self._last_width = 0
         self._progress_ratio: float | None = None
@@ -70,15 +68,10 @@ class RoomCard:
 
         self.top = tk.Frame(self.body, bg=CARD)
         self.top.pack(fill="x")
-        self.top.grid_columnconfigure(1, weight=1)
-
-        self.avatar = tk.Canvas(
-            self.top, width=56, height=56, bg=CARD, highlightthickness=0
-        )
-        self.avatar.grid(row=0, column=0, rowspan=2, sticky="nw", padx=(0, 14))
+        self.top.grid_columnconfigure(0, weight=1)
 
         self.info = tk.Frame(self.top, bg=CARD)
-        self.info.grid(row=0, column=1, sticky="nsew", padx=(0, 12))
+        self.info.grid(row=0, column=0, sticky="nsew", padx=(0, 12))
 
         name_row = tk.Frame(self.info, bg=CARD)
         name_row.pack(fill="x", anchor="w")
@@ -267,11 +260,6 @@ class RoomCard:
         self.name_label.configure(text=truncate(streamer, 26))
         title = truncate(data.get("title") or "（暂无直播标题）", 66)
         self.title_label.configure(text=title)
-        if streamer != self._last_streamer or room_id != self._last_room_id:
-            draw_avatar(self.avatar, streamer, room_id, size=56)
-            self._last_streamer = streamer
-            self._last_room_id = room_id
-
         status_key = "recording" if is_recording else status
         label, fg, bg = STATUS_STYLES.get(status_key, STATUS_STYLES["checking"])
         self.status_pill.configure(text=label, fg=fg, bg=bg)
@@ -756,11 +744,7 @@ class RoomsPage(tk.Frame):
             self._empty_logo = ImageTk.PhotoImage(logo)
             tk.Label(content, image=self._empty_logo, bg=BG).pack()
         except Exception:  # noqa: BLE001
-            canvas = tk.Canvas(
-                content, width=72, height=72, bg=BG, highlightthickness=0
-            )
-            canvas.pack()
-            draw_avatar(canvas, "拾", "empty", size=72)
+            tk.Label(content, text="拾流", bg=BG, fg=TEXT, font=font(18, "bold")).pack()
         if mode == "no_rooms":
             headline = "还没有添加直播间"
             detail = "添加一个直播间，开播后会自动为你录制。"

@@ -7,12 +7,11 @@ import subprocess
 import sys
 import tkinter as tk
 import unicodedata
-import zlib
 from pathlib import Path
 from tkinter import ttk
 from typing import Any, Callable
 
-from .theme import AVATAR_COLORS, BG, BORDER, CARD, CARD_HOVER, FONT_FAMILY
+from .theme import BG, BORDER, CARD, CARD_HOVER
 
 
 def display_width(text: str) -> int:
@@ -156,24 +155,6 @@ def bind_click_recursive(widget: tk.Misc, callback: Callable[[], None]) -> None:
 
 def hline(parent: tk.Misc, bg: str = BORDER) -> tk.Frame:
     return tk.Frame(parent, bg=bg, height=1)
-
-
-def avatar_color(room_id: str) -> str:
-    return AVATAR_COLORS[zlib.crc32(str(room_id).encode("utf-8")) % len(AVATAR_COLORS)]
-
-
-def draw_avatar(canvas: tk.Canvas, text: str, room_id: str, size: int = 52) -> None:
-    canvas.delete("all")
-    color = avatar_color(room_id)
-    canvas.create_oval(1, 1, size - 1, size - 1, fill=color, outline=color)
-    letter = (text or "拾").strip()[:1] or "拾"
-    canvas.create_text(
-        size / 2,
-        size / 2,
-        text=letter,
-        fill="#FFFFFF",
-        font=(FONT_FAMILY, int(size * 0.38), "bold"),
-    )
 
 
 class HoverFrame(tk.Frame):
