@@ -54,6 +54,13 @@ DETECT_RECONNECT_INTERVAL = 1.0
 # 但换镜/广告切换/录播剪辑跳转可以轻松达到 0.2~0.4。
 CUT_FRAME_DIFF = 0.16
 
+# 姿态必须由真实画面变化佐证：空椅、靠垫、碗桌等静态物体上，MediaPipe
+# 轻量模型偶尔会给出高置信度但前后跳动的“幻影人体”。如果画面本身几乎
+# 不动，这种姿态不能计入舞蹈评分；没有音乐节拍时也要有足够的画面运动
+# 才允许凭躯干/腿部动作触发（正常跳舞时画面运动分数通常远高于 0.25）。
+DANCE_POSE_MIN_MOTION = 0.05
+DANCE_POSE_ONLY_MIN_MOTION = 0.25
+
 # 循环重播检测：录播轮播/本地播放器循环时，画面会在数秒后近乎逐像素重复。
 LOOP_FEATURE_WIDTH = 32
 LOOP_FEATURE_HEIGHT = 18
@@ -1089,6 +1096,14 @@ class DanceDetector:
                 and self._pose_legs_visible
                 and self._last_pose
             )
+            motion_score = self._motion_score
+            if not self._last_frame_time or now - self._last_frame_time > 1.5:
+                motion_score = 0.0
+            # 没有视频帧数据时（纯姿态单元测试）不做画面运动佐证。
+            motion_corroborated = (
+                not self._last_frame_time
+                or motion_score >= DANCE_POSE_MIN_MOTION
+            )
             if pose_visible:
                 pose_amplitude, arm_amp, body_amp, leg_amp = (
                     self._motion_amplitude_locked(now)
@@ -1121,10 +1136,9 @@ class DanceDetector:
                         * body_drive,
                     ),
                 )
+                if not motion_corroborated:
+                    pose_score = 0.0
 
-            motion_score = self._motion_score
-            if not self._last_frame_time or now - self._last_frame_time > 1.5:
-                motion_score = 0.0
             if pose_visible:
                 visual_raw = pose_score
             else:
@@ -1146,9 +1160,10 @@ class DanceDetector:
                 and pose_visible
                 and body_visible
                 and self._pose_body_ema >= 0.28
+                and motion_score >= DANCE_POSE_ONLY_MIN_MOTION
             ):
-                # 音乐节拍检测不到时，允许只凭持续的躯干/腿部动作触发
-                # （例如主播外放音乐很轻或麦克风没有收音乐）。
+                # 没有可用节拍时，只允许在画面确有明显变化的情况下凭
+                # 全身/大半身动作触发，挡住空椅、吃饭等静态/半静态场景。
                 raw = self._pose_body_ema * 0.90
             else:
                 raw = 0.0
@@ -1167,7 +1182,10 @@ class DanceDetector:
             elif audio_display < 0.18:
                 if not audio_present:
                     reason = "未检测到音频，不触发自动录制"
-                elif self._pose_body_ema >= 0.28:
+                elif (
+                    self._pose_body_ema >= 0.28
+                    and motion_score >= DANCE_POSE_ONLY_MIN_MOTION
+                ):
                     reason = "检测到持续舞蹈动作（音乐节拍不可用）"
                 else:
                     reason = "未检测到稳定的音乐节拍"

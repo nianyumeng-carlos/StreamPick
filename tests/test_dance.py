@@ -339,6 +339,72 @@ class DetectorTests(unittest.TestCase):
         self.assertIn("未检测到音频", reading.reason)
         detector.close()
 
+    def test_pose_motion_without_music_beat_does_not_trigger(self):
+        detector = DanceDetector(enable_pose=False)
+        rng = np.random.default_rng(11)
+        noise = np.clip(rng.normal(0, 0.03, 16000 * 4), -1, 1)
+        detector.ingest_audio((noise * 32767).astype("<i2").tobytes())
+        now = time.monotonic()
+        for index in range(24):
+            phase = 2 * math.pi * 1.0 * (index * 0.25)
+            detector.ingest_pose(
+                _upper_body(phase, animate=True, with_hips=True),
+                now - (23 - index) * 0.25,
+            )
+        reading = None
+        for _ in range(4):
+            reading = detector.reading(now + 0.01)
+        self.assertGreater(reading.pose_score, 0.7)
+        self.assertLess(reading.audio_score, 0.18)
+        self.assertLess(reading.score, 0.2)
+        self.assertIn("未检测到稳定的音乐节拍", reading.reason)
+        detector.close()
+
+    def test_static_frames_suppress_phantom_pose(self):
+        detector = DanceDetector(enable_pose=False)
+        detector.ingest_audio(_beat_audio_bytes())
+        now = time.monotonic()
+        frame = np.zeros((126, 224, 3), dtype=np.uint8)
+        for index in range(24):
+            phase = 2 * math.pi * 1.0 * (index * 0.25)
+            timestamp = now - (23 - index) * 0.25
+            detector.ingest_frame(frame.copy(), timestamp)
+            detector.ingest_pose(
+                _upper_body(phase, animate=True, with_hips=True),
+                timestamp,
+            )
+        reading = None
+        for _ in range(4):
+            reading = detector.reading(now + 0.01)
+        self.assertLess(reading.pose_score, 0.2)
+        self.assertLess(reading.score, 0.2)
+        detector.close()
+
+    def test_pose_only_fallback_still_allows_moving_dance_without_beat(self):
+        detector = DanceDetector(enable_pose=False)
+        rng = np.random.default_rng(13)
+        noise = np.clip(rng.normal(0, 0.03, 16000 * 4), -1, 1)
+        detector.ingest_audio((noise * 32767).astype("<i2").tobytes())
+        now = time.monotonic()
+        for index in range(24):
+            phase = 2 * math.pi * 1.0 * (index * 0.25)
+            timestamp = now - (23 - index) * 0.25
+            frame = np.zeros((126, 224, 3), dtype=np.uint8)
+            left = 20 + (index * 37) % 160
+            frame[24:102, left : left + 28] = 235
+            detector.ingest_frame(frame, timestamp)
+            detector.ingest_pose(
+                _upper_body(phase, animate=True, with_hips=True),
+                timestamp,
+            )
+        reading = None
+        for _ in range(4):
+            reading = detector.reading(now + 0.01)
+        self.assertLess(reading.audio_score, 0.18)
+        self.assertGreater(reading.score, 0.5)
+        self.assertIn("音乐节拍不可用", reading.reason)
+        detector.close()
+
 
 @unittest.skipUnless(np is not None, "需要 numpy 才能运行跳舞检测测试")
 class LoopDetectorTests(unittest.TestCase):
