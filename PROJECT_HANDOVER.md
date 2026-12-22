@@ -21,6 +21,7 @@
 - 测试：**110 项全部通过**；命令：`python -m unittest discover -s tests -v`
 - 配置：打包版为 `%APPDATA%\StreamPick\config.json`（格式版本 2）；日志在 `%APPDATA%\StreamPick\logs\stream-pick.log`
 - 用户正在使用的运行目录是 `release\StreamPick\`（运行中的 exe 可能锁定该目录），新的版本化构建在 `release\StreamPick-1.4.6\`
+- 安装状态（2026-12-22）：`release\StreamPick\` 已更新为 **1.4.6**；`config.json`、`recordings\`、`logs\` 原样保留，安装时未发现 StreamPick 进程在运行，未找到桌面/开始菜单快捷方式需要更新。
 - 当前没有未完成的代码修复或待发布版本；**有一个已保存但尚未开工的后续项目：本地跳舞识别模型训练计划**，见第 9 节。
 - 最近一次会话任务：新增本交接文档与后续自动追加规则（见日志末尾）。
 
@@ -479,3 +480,12 @@ $env:HTTP_PROXY='http://127.0.0.1:7890'; $env:HTTPS_PROXY='http://127.0.0.1:7890
 - 验证：文档条目核对当前代码/标签/发布资产；README 测试数 110、版本 1.4.6；未改运行逻辑，无需重新打包。
 - 发布/提交：`ad8c0a6`（docs 提交，已推送 `main`）；未新增版本/Release。
 - 待办/备注：无新增待办；训练模型计划仍保持暂缓，等用户明确通知。
+
+### 2026-12-22 20:20 安装 StreamPick 1.4.6 到当前运行目录
+
+- 用户请求：“ok 帮我安装1.4.6版本”。
+- 处理/改动：检查 `Get-Process StreamPick` 无运行进程；将 `release\StreamPick-1.4.6\` 中的 `StreamPick.exe`、`stream-pick.exe`、`README.md`、`LICENSE` 和 `docs\` 覆盖到 `release\StreamPick\`；保留该目录原有 `config.json`、`recordings\`、`logs\` 不动。未发现 StreamPick 的桌面/开始菜单快捷方式，因此无需更新快捷方式。运行的是用户级配置 `%APPDATA%\StreamPick\config.json`，未改动。
+- 文件：`release\StreamPick\StreamPick.exe`、`release\StreamPick\stream-pick.exe`、`release\StreamPick\README.md`、`release\StreamPick\LICENSE`、`release\StreamPick\docs\`。
+- 验证：`release\StreamPick\stream-pick.exe version` → `StreamPick 1.4.6`；两个 exe 的 SHA-256 与 `release\StreamPick-1.4.6` 中对应文件一致（StreamPick.exe `BA629D4E43646B0740B1AE32DDEA981ACAF366EF49238841816895B362FC559C`；stream-pick.exe `0D43A54F49ACC2B653BB19228458A7BB1D902DDEC049BFAF9560D8563E2589A8`）。
+- 发布/提交：仅本地安装操作并追加文档日志，见 docs 提交；未新增 Release。
+- 待办/备注：用户下次可运行 `release\StreamPick\StreamPick.exe`；如需快捷方式可另行创建。1.4.6 的配置迁移会在首次加载时把旧 25 秒默认停舞收尾迁为 180 秒。
