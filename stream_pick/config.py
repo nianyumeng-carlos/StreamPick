@@ -15,9 +15,11 @@ from .naming import DEFAULT_FILENAME_TEMPLATE, DEFAULT_FOLDER_TEMPLATE
 
 log = logging.getLogger("stream_pick")
 
-CONFIG_VERSION = 1
+CONFIG_VERSION = 2
 RECORD_MODES = ("always", "dance")
 DANCE_SENSITIVITIES = ("low", "normal", "high")
+LEGACY_DANCE_STOP_SECONDS = 25
+DEFAULT_DANCE_STOP_SECONDS = 180
 
 
 def _to_bool(value: Any, default: bool) -> bool:
@@ -97,7 +99,7 @@ class GlobalSettings:
     stall_timeout: int = 30
     dance_sensitivity: str = "normal"
     dance_start_seconds: int = 5
-    dance_stop_seconds: int = 25
+    dance_stop_seconds: int = DEFAULT_DANCE_STOP_SECONDS
     ffmpeg_path: str = ""
     proxy: str = ""
     cookies_file: str = ""
@@ -276,7 +278,12 @@ class AppConfig:
     def from_dict(cls, data: Any) -> "AppConfig":
         if not isinstance(data, dict):
             return cls()
+        raw_version = _to_int(data.get("version"), 1, 0, 1_000_000)
         settings = GlobalSettings.from_dict(data.get("settings") or data.get("global"))
+        # 1.4.5 及更早版本的默认“结束确认时间”是 25 秒。升级后默认改为
+        # 停舞后继续录制 3 分钟，让短暂休息不会切断同一段录制。
+        if raw_version < 2 and settings.dance_stop_seconds == LEGACY_DANCE_STOP_SECONDS:
+            settings.dance_stop_seconds = DEFAULT_DANCE_STOP_SECONDS
         rooms: list[RoomConfig] = []
         seen: set[str] = set()
         raw_rooms = data.get("rooms")

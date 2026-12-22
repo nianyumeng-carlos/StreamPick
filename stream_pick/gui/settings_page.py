@@ -355,7 +355,7 @@ class SettingsPage(tk.Frame):
             "连续检测到跳舞动作达到该时长后才开始录制；太短容易把聊天动作当成跳舞。",
         )
 
-        ctrl = self._control(body, 4, "结束确认时间")
+        ctrl = self._control(body, 4, "停舞后继续录制")
         ttk.Entry(
             ctrl, textvariable=self.var_dance_stop_seconds, width=9, font=font(10)
         ).pack(side="left")
@@ -365,7 +365,8 @@ class SettingsPage(tk.Frame):
         self._hint(
             body,
             5,
-            "连续未检测到跳舞超过该时长后停止录制；建议 20–40 秒，避免短暂停顿把一次跳舞切成多段。",
+            "连续未检测到跳舞超过该时长后停止录制；默认 180 秒（3 分钟），"
+            "期间再次检测到跳舞会继续写入同一文件，不会中断成新文件。",
         )
 
     def _build_naming_section(self, parent: tk.Misc) -> None:
@@ -781,7 +782,7 @@ class SettingsPage(tk.Frame):
                 self.var_dance_start_seconds, "开始确认时间", 2, 60
             ),
             dance_stop_seconds=self._parse_int(
-                self.var_dance_stop_seconds, "结束确认时间", 5, 300
+                self.var_dance_stop_seconds, "停舞后继续录制", 5, 300
             ),
             ffmpeg_path=self.var_ffmpeg_path.get().strip(),
             proxy=proxy,

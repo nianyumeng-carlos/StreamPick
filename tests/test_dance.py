@@ -176,6 +176,21 @@ class DanceGateTests(unittest.TestCase):
         self.assertEqual(gate.state, "watching")
         self.assertEqual(gate.update(high, 4.0), "starting")
 
+    def test_default_tail_keeps_recording_through_short_breaks(self):
+        gate = DanceGate()
+        self.assertEqual(gate.stop_seconds, 180.0)
+        high = DANCE_THRESHOLDS["normal"][0] + 0.1
+        low = DANCE_THRESHOLDS["normal"][1] - 0.1
+        gate.update(high, 0.0)
+        self.assertEqual(gate.update(high, 5.0), "dancing")
+        # 停止动作 10 秒后再次跳舞：状态始终是 dancing，不应结束录制。
+        self.assertEqual(gate.update(low, 6.0), "dancing")
+        self.assertEqual(gate.update(high, 16.0), "dancing")
+        # 真正停舞超过 3 分钟才结束；休息 2 分钟仍然保持。
+        self.assertEqual(gate.update(low, 20.0), "dancing")
+        self.assertEqual(gate.update(low, 139.0), "dancing")
+        self.assertEqual(gate.update(low, 200.0), "watching")
+
 
 def _beat_audio_bytes():
     sample_rate = 16000

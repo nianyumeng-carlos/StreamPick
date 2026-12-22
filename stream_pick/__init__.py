@@ -1,5 +1,5 @@
 """拾流 StreamPick —— 多平台直播录播工具。"""
 
-__version__ = "1.4.5"
+__version__ = "1.4.6"
 APP_NAME = "StreamPick"
 APP_DISPLAY_NAME = "拾流"

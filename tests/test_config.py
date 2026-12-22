@@ -26,7 +26,26 @@ class ConfigTests(unittest.TestCase):
             self.assertEqual(loaded.rooms[0].room_id, "660000")
             self.assertEqual(loaded.settings.poll_interval, 10)
             data = json.loads(path.read_text(encoding="utf-8"))
-            self.assertEqual(data["version"], 1)
+            self.assertEqual(data["version"], 2)
+            self.assertEqual(loaded.settings.dance_stop_seconds, 180)
+            self.assertEqual(data["settings"]["dance_stop_seconds"], 180)
+
+    def test_legacy_default_dance_tail_is_migrated(self) -> None:
+        legacy = AppConfig.from_dict(
+            {"version": 1, "settings": {"dance_stop_seconds": 25}, "rooms": []}
+        )
+        self.assertEqual(legacy.version, 2)
+        self.assertEqual(legacy.settings.dance_stop_seconds, 180)
+
+    def test_legacy_custom_and_current_dance_tail_are_kept(self) -> None:
+        custom = AppConfig.from_dict(
+            {"version": 1, "settings": {"dance_stop_seconds": 60}, "rooms": []}
+        )
+        self.assertEqual(custom.settings.dance_stop_seconds, 60)
+        current = AppConfig.from_dict(
+            {"version": 2, "settings": {"dance_stop_seconds": 25}, "rooms": []}
+        )
+        self.assertEqual(current.settings.dance_stop_seconds, 25)
 
     def test_sanitizes_bad_values(self) -> None:
         settings = GlobalSettings.from_dict(
