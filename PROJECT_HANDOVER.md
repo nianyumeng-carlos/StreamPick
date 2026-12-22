@@ -15,7 +15,7 @@
 ## 1. 当前状态快照
 
 - 当前版本：**1.4.6**
-- 当前分支/提交：`main` / `3073df0 feat: keep recording through short dance breaks`
+- 当前分支：`main`；最新代码提交：`3073df0 feat: keep recording through short dance breaks`；交接文档提交：`ad8c0a6`
 - 最新发布：**v1.4.6**，GitHub Release：<https://github.com/nianyumeng-carlos/StreamPick/releases/tag/v1.4.6>
 - 最新发布包：`StreamPick-1.4.6-win64.zip`，325,864,618 字节，SHA-256 `4ead4b287709ffa52defb0ac7bdad6d60229a32b3c9e4a2480af84139e606691`
 - 测试：**110 项全部通过**；命令：`python -m unittest discover -s tests -v`
@@ -477,5 +477,5 @@ $env:HTTP_PROXY='http://127.0.0.1:7890'; $env:HTTPS_PROXY='http://127.0.0.1:7890
 - 处理/改动：新增本文件 `PROJECT_HANDOVER.md`（技术架构、决策、版本历史、验证、限制、待办与长期日志）；新增 `AGENTS.md` 作为所有后续 AI 的协作入口，要求每次对话结束前追加本文件第 10 节日志并更新第 1 节状态；修正 README 配置示例的 `"version"` 为 2。
 - 文件：`PROJECT_HANDOVER.md`、`AGENTS.md`、`README.md`。
 - 验证：文档条目核对当前代码/标签/发布资产；README 测试数 110、版本 1.4.6；未改运行逻辑，无需重新打包。
-- 发布/提交：docs 提交到 `main`（参见最新 git log）；未新增版本/Release。
+- 发布/提交：`ad8c0a6`（docs 提交，已推送 `main`）；未新增版本/Release。
 - 待办/备注：无新增待办；训练模型计划仍保持暂缓，等用户明确通知。
