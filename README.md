@@ -173,7 +173,7 @@ stream-pick --config my.json run
 
 ```json
 {
-  "version": 1,
+  "version": 2,
   "settings": {
     "record_root": "C:/Users/你的用户名/Videos/StreamPick/recordings",
     "poll_interval": 10,
