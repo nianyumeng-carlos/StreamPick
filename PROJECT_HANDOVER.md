@@ -1,8 +1,8 @@
 # StreamPick 项目交接与长期会话记忆
 
-> 最后更新：2026-12-22 20:15（Asia/Shanghai）
+> 最后更新：2026-12-22 20:22（Asia/Shanghai）
 > 维护对象：后续接手本项目的任意 AI / Agent / 开发者
-> 项目目录：`D:\AIJM\AITRA\StreamPick`
+> 项目目录：`D:\AISL\StreamPick`
 > GitHub：<https://github.com/nianyumeng-carlos/StreamPick>
 > 用户可见说明：[README.md](README.md)；协作规则：[AGENTS.md](AGENTS.md)
 
@@ -15,21 +15,22 @@
 ## 1. 当前状态快照
 
 - 当前版本：**1.4.6**
-- 当前分支：`main`；最新代码提交：`3073df0 feat: keep recording through short dance breaks`；交接文档提交：`ad8c0a6`
+- 当前分支：`main`；最新代码提交：`3073df0 feat: keep recording through short dance breaks`；最新文档提交：`54a9089`（项目迁移文档提交见 git log）
 - 最新发布：**v1.4.6**，GitHub Release：<https://github.com/nianyumeng-carlos/StreamPick/releases/tag/v1.4.6>
 - 最新发布包：`StreamPick-1.4.6-win64.zip`，325,864,618 字节，SHA-256 `4ead4b287709ffa52defb0ac7bdad6d60229a32b3c9e4a2480af84139e606691`
 - 测试：**110 项全部通过**；命令：`python -m unittest discover -s tests -v`
 - 配置：打包版为 `%APPDATA%\StreamPick\config.json`（格式版本 2）；日志在 `%APPDATA%\StreamPick\logs\stream-pick.log`
 - 用户正在使用的运行目录是 `release\StreamPick\`（运行中的 exe 可能锁定该目录），新的版本化构建在 `release\StreamPick-1.4.6\`
 - 安装状态（2026-12-22）：`release\StreamPick\` 已更新为 **1.4.6**；`config.json`、`recordings\`、`logs\` 原样保留，安装时未发现 StreamPick 进程在运行，未找到桌面/开始菜单快捷方式需要更新。
+- 项目迁移（2026-12-22 20:22）：主项目、图标概念目录和训练计划已从 `D:\AIJM\AITRA` 迁移到 `D:\AISL`；`D:\AISL\StreamPick\` 是当前项目目录。用户配置 `record_root` 已更新为 `D:\AISL\StreamPick\release\StreamPick\recordings`，原配置备份为 `%APPDATA%\StreamPick\config.before-move-20261222.json`。`D:\AIJM\AITRA` 只保留无关文件（`work`、pelican、考勤表），未迁移。
 - 当前没有未完成的代码修复或待发布版本；**有一个已保存但尚未开工的后续项目：本地跳舞识别模型训练计划**，见第 9 节。
-- 最近一次会话任务：新增本交接文档与后续自动追加规则（见日志末尾）。
+- 最近一次会话任务：将 StreamPick 及本项目相关文件迁移到 `D:\AISL`，更新用户配置中的录制目录和文档路径（见日志末尾）。
 
 ### 本机关键路径
 
 - 虎牙参考工具：`%LOCALAPPDATA%\BililiveRecorder`
-- 项目：`D:\AIJM\AITRA\StreamPick`
-- 训练计划（尚未开始）：`D:\AIJM\AITRA\dance-model-training-plan.md`
+- 项目：`D:\AISL\StreamPick`
+- 训练计划（尚未开始）：`D:\AISL\dance-model-training-plan.md`
 - 系统 FFmpeg：`%LOCALAPPDATA%\Microsoft\WinGet\Packages\Gyan.FFmpeg_Microsoft.Winget.Source_8wekyb3d8bbwe\ffmpeg-9.0.2-full_build\bin\ffmpeg.exe`
 - 打包运行时解压目录：`C:\Users\Public\StreamPick\runtime`
 - MediaPipe ASCII 兼容联接：`C:\Users\Public\StreamPick\mediapipe-runtime`（必要时回退到 `C:\ProgramData\StreamPick\mediapipe-runtime`）
@@ -355,7 +356,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build.ps1
 
 ```powershell
 # 单元测试
-cd D:\AIJM\AITRA\StreamPick
+cd D:\AISL\StreamPick
 python -m unittest discover -s tests -v
 
 # 源码运行 CLI / 查看版本
@@ -381,7 +382,7 @@ $env:HTTP_PROXY='http://127.0.0.1:7890'; $env:HTTPS_PROXY='http://127.0.0.1:7890
 ## 9. 待办与未开始事项
 
 - **本地跳舞识别模型训练（已确认需求，暂缓）**：
-  - 计划文件：`D:\AIJM\AITRA\dance-model-training-plan.md`。
+  - 计划文件：`D:\AISL\dance-model-training-plan.md`。
   - 用户已确认：PK/连麦分屏中其他主播跳舞也算；允许使用现有录播和从关注的直播间采集低画质训练片段；电脑有 NVIDIA 独立显卡（计划中记录为 RTX 4060 Ti 8GB、i5-12600KF、32GB 内存）；希望本地训练/运行、token 成本低。
   - 用户明确要求**先不要开工，开始训练时再通知**。在没有用户明确指令前不要开始数据采集、安装训练依赖或训练模型。
 - 无其他已知未完成修复。后续新问题请按 `AGENTS.md` 记录到第 10 节日志。
@@ -452,7 +453,7 @@ $env:HTTP_PROXY='http://127.0.0.1:7890'; $env:HTTPS_PROXY='http://127.0.0.1:7890
   - 1.4.2：腿部可见性/髋膝几何/锚点跳变/姿态缺失清空等，压掉幻影腿；7 段 673958 误录离线均不触发，真实舞样本仍触发；
   - 1.4.3：`RoomCard` 调用外层 Frame 的 `after` 恢复按钮，快照确认/超时兜底；
   - 1.4.4：同一会话断流碎片（end/stalled）自动 FFmpeg concat 合并，保留原分段作为失败回退；真实两段 FLV 合并验证；
-  - 产出并保存 `D:\AIJM\AITRA\dance-model-training-plan.md`，推荐多人检测（RTMDet/YOLOX + RTMPose + TCN 等）与本地小模型/本地 LLM 方案，明确不在本阶段执行。
+  - 产出并保存 `D:\AISL\dance-model-training-plan.md`，推荐多人检测（RTMDet/YOLOX + RTMPose + TCN 等）与本地小模型/本地 LLM 方案，明确不在本阶段执行。
 - 文件：`stream_pick/dance.py`、`stream_pick/recorder.py`、`stream_pick/gui/rooms_page.py`、`tests/test_recorder.py`、`tests/test_dance.py`、`tests/test_gui_rooms.py`、训练计划文档（仓库外）。
 - 验证：对应版本单元测试全通过（当时 ~104–105 项）；真实 FFmpeg 拼接测试；配置/录制日志证据定位断流原因。
 - 发布/提交：`3220f32`（1.4.2）、`713ec67`（1.4.3）、`baa72f2`（1.4.4）。
@@ -489,3 +490,17 @@ $env:HTTP_PROXY='http://127.0.0.1:7890'; $env:HTTPS_PROXY='http://127.0.0.1:7890
 - 验证：`release\StreamPick\stream-pick.exe version` → `StreamPick 1.4.6`；两个 exe 的 SHA-256 与 `release\StreamPick-1.4.6` 中对应文件一致（StreamPick.exe `BA629D4E43646B0740B1AE32DDEA981ACAF366EF49238841816895B362FC559C`；stream-pick.exe `0D43A54F49ACC2B653BB19228458A7BB1D902DDEC049BFAF9560D8563E2589A8`）。
 - 发布/提交：仅本地安装操作并追加文档日志，见 docs 提交；未新增 Release。
 - 待办/备注：用户下次可运行 `release\StreamPick\StreamPick.exe`；如需快捷方式可另行创建。1.4.6 的配置迁移会在首次加载时把旧 25 秒默认停舞收尾迁为 180 秒。
+
+### 2026-12-22 20:22 项目迁移到 D:\AISL
+
+- 用户请求：“帮我把项目迁移到D:\AISL 不是这个项目的不要迁移”。
+- 处理/改动：
+  - 确认没有 StreamPick 进程占用后，移动 `D:\AIJM\AITRA\StreamPick` → `D:\AISL\StreamPick`。
+  - 同时迁移明确属于本项目的 `StreamPick-icon-concepts` → `D:\AISL\StreamPick-icon-concepts`、`dance-model-training-plan.md` → `D:\AISL\dance-model-training-plan.md`。
+  - 无关的 `D:\AIJM\AITRA\work`、pelican 文件、考勤表保留原处，未迁移、未修改。
+  - 备份并更新 `%APPDATA%\StreamPick\config.json`：`settings.record_root` 从 `D:\AIJM\AITRA\StreamPick\release\StreamPick\recordings` 改为 `D:\AISL\StreamPick\release\StreamPick\recordings`；8 个直播间配置保持不变。备份文件：`%APPDATA%\StreamPick\config.before-move-20261222.json`。
+  - 全局更新 `PROJECT_HANDOVER.md` 和 `AGENTS.md` 中的旧项目路径/训练计划路径，并在本文件追加迁移记录。
+- 文件/目录：`D:\AISL\StreamPick\`、`D:\AISL\StreamPick-icon-concepts\`、`D:\AISL\dance-model-training-plan.md`、`%APPDATA%\StreamPick\config.json`、`PROJECT_HANDOVER.md`、`AGENTS.md`。
+- 验证：`D:\AISL\StreamPick\release\StreamPick\stream-pick.exe version` → `StreamPick 1.4.6`；用户配置读取为 8 个直播间且录制目录指向新路径；源目录仅剩无关文件；文档中的可执行路径、训练计划路径和命令示例已更新为新路径（迁移记录中的旧路径仅作为历史说明）。
+- 发布/提交：本次 docs 迁移提交（见 git log）；未新增 Release、未升级版本。
+- 待办/备注：后续所有命令和文档使用 `D:\AISL\StreamPick`；`work` 内混有与本项目无关的数据，不要迁移或删除。

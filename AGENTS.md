@@ -30,5 +30,5 @@
 - 品牌名是“拾流 / StreamPick”，图标是“双色行书”；不要恢复旧 HuyaRecorder 名称、旧“虎”字占位或生成式首字头像。
 - 旧配置迁移只对 `version < 2` 且 `dance_stop_seconds == 25` 的默认值迁移到 180；不要改动用户自定义值。
 - 发布要验证 GitHub Release 资产：只有 `gh release view ... --json isDraft,assets` 显示 `isDraft=false` 且资产 `state=uploaded` 才能说发布完成。
-- 本地跳舞识别模型训练计划在 `D:\AIJM\AITRA\dance-model-training-plan.md`，用户明确表示**先不要开工**；未得到用户新的明确指令前不要开始训练、采集数据或安装训练依赖。
+- 本地跳舞识别模型训练计划在 `D:\AISL\dance-model-training-plan.md`，用户明确表示**先不要开工**；未得到用户新的明确指令前不要开始训练、采集数据或安装训练依赖。
 - 测试命令：`python -m unittest discover -s tests -v`。当前基线为 110 项全部通过；改代码后要重新运行并在日志记录结果。
