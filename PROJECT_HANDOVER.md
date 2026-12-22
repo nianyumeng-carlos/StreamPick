@@ -15,7 +15,7 @@
 ## 1. 当前状态快照
 
 - 当前版本：**1.4.6**
-- 当前分支：`main`；最新代码提交：`3073df0 feat: keep recording through short dance breaks`；最新文档提交：`54a9089`（项目迁移文档提交见 git log）
+- 当前分支：`main`；最新代码提交：`3073df0 feat: keep recording through short dance breaks`；最新文档提交：`7915533`（项目迁移记录）
 - 最新发布：**v1.4.6**，GitHub Release：<https://github.com/nianyumeng-carlos/StreamPick/releases/tag/v1.4.6>
 - 最新发布包：`StreamPick-1.4.6-win64.zip`，325,864,618 字节，SHA-256 `4ead4b287709ffa52defb0ac7bdad6d60229a32b3c9e4a2480af84139e606691`
 - 测试：**110 项全部通过**；命令：`python -m unittest discover -s tests -v`
@@ -502,5 +502,5 @@ $env:HTTP_PROXY='http://127.0.0.1:7890'; $env:HTTPS_PROXY='http://127.0.0.1:7890
   - 全局更新 `PROJECT_HANDOVER.md` 和 `AGENTS.md` 中的旧项目路径/训练计划路径，并在本文件追加迁移记录。
 - 文件/目录：`D:\AISL\StreamPick\`、`D:\AISL\StreamPick-icon-concepts\`、`D:\AISL\dance-model-training-plan.md`、`%APPDATA%\StreamPick\config.json`、`PROJECT_HANDOVER.md`、`AGENTS.md`。
 - 验证：`D:\AISL\StreamPick\release\StreamPick\stream-pick.exe version` → `StreamPick 1.4.6`；用户配置读取为 8 个直播间且录制目录指向新路径；源目录仅剩无关文件；文档中的可执行路径、训练计划路径和命令示例已更新为新路径（迁移记录中的旧路径仅作为历史说明）。
-- 发布/提交：本次 docs 迁移提交（见 git log）；未新增 Release、未升级版本。
+- 发布/提交：`7915533`（docs: migrate project directory to D:\AISL）；未新增 Release、未升级版本。
 - 待办/备注：后续所有命令和文档使用 `D:\AISL\StreamPick`；`work` 内混有与本项目无关的数据，不要迁移或删除。
