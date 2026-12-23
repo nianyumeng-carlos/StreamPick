@@ -140,6 +140,18 @@ def unique_path(path: Path) -> Path:
     return path.with_name(f"{path.stem}_{int(time.time())}{path.suffix}")
 
 
+def reserve_path(path: Path) -> Path:
+    """Create an empty output exclusively before handing it to FFmpeg."""
+    for n in range(1, 10001):
+        candidate = path if n == 1 else path.with_name(f"{path.stem}_{n}{path.suffix}")
+        try:
+            candidate.touch(exist_ok=False)
+            return candidate
+        except FileExistsError:
+            continue
+    raise FileExistsError("同名文件过多，请调整命名模板")
+
+
 def human_size(num_bytes: float) -> str:
     size = float(num_bytes)
     for unit in ("B", "KB", "MB", "GB", "TB"):

@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import re
+import uuid
 from dataclasses import asdict, dataclass, field, fields
 from datetime import datetime
 from pathlib import Path
@@ -100,6 +101,8 @@ class GlobalSettings:
     dance_sensitivity: str = "normal"
     dance_start_seconds: int = 5
     dance_stop_seconds: int = DEFAULT_DANCE_STOP_SECONDS
+    pre_roll_seconds: int = 0
+    min_free_mb: int = 1024
     ffmpeg_path: str = ""
     proxy: str = ""
     cookies_file: str = ""
@@ -172,6 +175,8 @@ class GlobalSettings:
             dance_stop_seconds=_to_int(
                 data.get("dance_stop_seconds"), defaults.dance_stop_seconds, 5, 300
             ),
+            pre_roll_seconds=_to_int(data.get("pre_roll_seconds"), 0, 0, 30),
+            min_free_mb=_to_int(data.get("min_free_mb"), defaults.min_free_mb, 0, 2_000_000),
             ffmpeg_path=_to_text(data.get("ffmpeg_path"), defaults.ffmpeg_path),
             proxy=_to_text(data.get("proxy"), defaults.proxy),
             cookies_file=_to_text(data.get("cookies_file"), defaults.cookies_file),
@@ -196,6 +201,21 @@ class RoomConfig:
     record_replay: bool = False
     record_mode: str = "always"
     platform: str = "huya"
+    dance_sensitivity: str = ""
+    dance_start_seconds: int = 0
+    dance_stop_seconds: int = 0
+    pre_roll_seconds: int = -1
+
+    def detection_settings(self, base: GlobalSettings) -> GlobalSettings:
+        from dataclasses import replace
+
+        return replace(
+            base,
+            dance_sensitivity=self.dance_sensitivity or base.dance_sensitivity,
+            dance_start_seconds=self.dance_start_seconds or base.dance_start_seconds,
+            dance_stop_seconds=self.dance_stop_seconds or base.dance_stop_seconds,
+            pre_roll_seconds=base.pre_roll_seconds if self.pre_roll_seconds < 0 else self.pre_roll_seconds,
+        )
 
     @classmethod
     def from_dict(cls, data: Any) -> "RoomConfig | None":
@@ -249,6 +269,11 @@ class RoomConfig:
             record_replay=_to_bool(data.get("record_replay"), False),
             record_mode=normalize_record_mode(data.get("record_mode")),
             platform=platform,
+            dance_sensitivity=normalize_dance_sensitivity(data["dance_sensitivity"])
+            if data.get("dance_sensitivity") else "",
+            dance_start_seconds=_to_int(data.get("dance_start_seconds"), 0, 0, 60),
+            dance_stop_seconds=_to_int(data.get("dance_stop_seconds"), 0, 0, 300),
+            pre_roll_seconds=_to_int(data.get("pre_roll_seconds"), -1, -1, 30),
         )
 
     def to_dict(self) -> dict:
@@ -324,7 +349,7 @@ def load_config(path: Path) -> AppConfig:
         text = path.read_text(encoding="utf-8-sig")
         data = json.loads(text)
         return AppConfig.from_dict(data)
-    except (OSError, ValueError, TypeError) as exc:
+    except (ValueError, TypeError) as exc:
         try:
             backup = _backup_corrupt(path)
             log.error("配置文件损坏，已备份到 %s 并使用默认配置：%s", backup, exc)
@@ -380,7 +405,7 @@ def prepare_config_file(
 def save_config(path: Path, config: AppConfig) -> None:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f"{path.name}.tmp-{os.getpid()}")
+    tmp = path.with_name(f"{path.name}.tmp-{uuid.uuid4().hex}")
     try:
         tmp.write_text(
             json.dumps(config.to_dict(), ensure_ascii=False, indent=2) + "\n",

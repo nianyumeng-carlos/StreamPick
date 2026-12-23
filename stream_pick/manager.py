@@ -24,6 +24,7 @@ from .config import (
 from .dance import DANCE_SNAPSHOT_STALE_SECONDS, DanceWatcher
 from .errors import InvalidRoomRefError
 from .ffmpeg_utils import find_ffmpeg
+from .library import Library
 from .models import RoomInfo, SegmentResult
 from .naming import make_room_directory
 from .platforms import (
@@ -252,6 +253,8 @@ class RoomWorker(threading.Thread):
             self._dance_dancing = bool(reading.get("dancing"))
             self._dance_snapshot = reading
             self._dance_snapshot_at = time.monotonic()
+            if self._session is not None and hasattr(self._session, "on_dance"):
+                self._session.on_dance(reading)
         with self._lock:
             watcher = self._dance_watcher
         if watcher is not None and not watcher.is_alive():
@@ -527,9 +530,11 @@ class RoomWorker(threading.Thread):
             with self._lock:
                 self._session = new_session
                 self._session_started_manual = bool(self.manual_force and not self.manual_paused)
+            if dance_auto and hasattr(self._dance_watcher, "buffer"):
+                new_session.lead_in = self._dance_watcher.buffer.snapshot()
             new_session.start()
             if dance_auto:
-                log.info("%s 检测到跳舞，开始录制", self._label())
+                log.info("%s 检测到跳舞，正在连接录制流", self._label())
         except Exception as exc:  # noqa: BLE001
             with self._lock:
                 self._session = None
@@ -570,7 +575,7 @@ class RoomWorker(threading.Thread):
             self._session = None
             self._session_started_manual = False
             # 短暂冷却，避免会话立即异常退出时热循环；新开播会在 _handle_info 中清零
-            self._next_session_attempt = time.monotonic() + 1.0
+            self._next_session_attempt = time.monotonic() + (30 if getattr(session, "disk_blocked", False) else 1)
 
     # ------------------------------------------------------------------ run
     def run(self) -> None:
@@ -580,8 +585,9 @@ class RoomWorker(threading.Thread):
                 self._process_poll_results()
                 self._process_dance_results()
                 self._maybe_start_poll()
-                self._ensure_dance_watcher(self._get_cfg(), self.info)
-                self._reconcile()
+                if self.manager.monitor:
+                    self._ensure_dance_watcher(self._get_cfg(), self.info)
+                    self._reconcile()
                 self._wake.wait(self.POLL_TICK)
                 self._wake.clear()
         finally:
@@ -647,8 +653,9 @@ class RoomWorker(threading.Thread):
                 "running": False,
             }
         status = "checking"
+        phase = (session_snap or {}).get("phase", "recording")
         if session_alive:
-            status = "recording"
+            status = phase
         elif last_error:
             status = "error"
         elif info is not None:
@@ -673,7 +680,8 @@ class RoomWorker(threading.Thread):
             "status": status,
             "live_status": live_status,
             "is_live": bool(info is not None and info.status == "live"),
-            "is_recording": session_alive,
+            "is_recording": session_alive and phase == "recording",
+            "session_alive": session_alive,
             "can_start": can_start,
             "recording": session_snap,
             "error": last_error,
@@ -712,8 +720,12 @@ class RecorderManager:
         | None = None,
         event_hook: EventHook | None = None,
         ffmpeg_finder: Callable[[str], Path | None] = find_ffmpeg,
+        monitor: bool = True,
+        query: bool = False,
     ) -> None:
         self.config_path = Path(config_path)
+        self.library = Library(self.config_path)
+        self.monitor = monitor
         self._lock = threading.RLock()
         self._ffmpeg_lock = threading.Lock()
         self._client_lock = threading.Lock()
@@ -742,8 +754,9 @@ class RecorderManager:
             resolve_record_root(self.config_path, settings),
         )
         self._resolve_ffmpeg(force=True)
-        for room in rooms:
-            self._spawn_worker(room.room_id)
+        if monitor or query:
+            for room in rooms:
+                self._spawn_worker(room.room_id)
 
     # ----------------------------------------------------------- basic access
     def emit(self, kind: str, **payload: Any) -> None:
@@ -941,6 +954,7 @@ class RecorderManager:
                 record_mode=normalize_record_mode(record_mode),
                 platform=platform,
             )
+            save_config(self.config_path, replace(self.config, rooms=[*self.config.rooms, room]))
             self.config.rooms.append(room)
             worker: RoomWorker | None = None
             if start_worker:
@@ -948,7 +962,6 @@ class RecorderManager:
                 self._workers[room_id] = worker
         if worker is not None:
             worker.start()
-        self._persist()
         log.info(
             "已添加直播间：[%s %s]（自动录制：%s，模式：%s，画质：%s）",
             room_id,
@@ -968,11 +981,14 @@ class RecorderManager:
         cdn: str | None = None,
         record_replay: bool | None = None,
         record_mode: str | None = None,
+        detection: dict | None = None,
     ) -> RoomConfig:
         with self._lock:
             room = self.config.room(room_id)
             if room is None:
                 raise ValueError(f"未找到直播间：{room_id}")
+            original = room
+            room = replace(original)
             if auto_record is not None:
                 room.auto_record = bool(auto_record)
             if quality is not None:
@@ -983,9 +999,15 @@ class RecorderManager:
                 room.record_replay = bool(record_replay)
             if record_mode is not None:
                 room.record_mode = normalize_record_mode(record_mode)
+            if detection:
+                for key in ("dance_sensitivity", "dance_start_seconds", "dance_stop_seconds", "pre_roll_seconds"):
+                    if key in detection:
+                        setattr(room, key, detection[key])
+            rooms = [room if r is original else r for r in self.config.rooms]
+            save_config(self.config_path, replace(self.config, rooms=rooms))
+            self.config.rooms = rooms
             updated = replace(room)
             worker = self._workers.get(room_id)
-        self._persist()
         if worker is not None:
             worker.wake()
         log.info(
@@ -1005,12 +1027,13 @@ class RecorderManager:
             if room is None:
                 raise ValueError(f"未找到直播间：{room_id}")
             name = room.streamer
+            rooms = [item for item in self.config.rooms if item.room_id != room_id]
+            save_config(self.config_path, replace(self.config, rooms=rooms))
             worker = self._workers.pop(room_id, None)
-            self.config.rooms = [item for item in self.config.rooms if item.room_id != room_id]
+            self.config.rooms = rooms
         if worker is not None:
             worker.stop("room_removed")
             worker.join_all(timeout=12.0)
-        self._persist()
         log.info("已删除直播间：[%s %s]", room_id, name or "未知主播")
 
     # ------------------------------------------------------------- recording UI
@@ -1044,8 +1067,8 @@ class RecorderManager:
         with self._lock:
             if self._shutting_down:
                 raise RuntimeError("应用正在退出")
+            save_config(self.config_path, replace(self.config, settings=settings))
             self.config.settings = settings
-        self._persist()
         self._resolve_ffmpeg(force=True)
         log.info("设置已保存")
         with self._lock:
@@ -1054,6 +1077,17 @@ class RecorderManager:
             worker.wake()
 
     # ------------------------------------------------------------- stats/snapshot
+    def active_paths(self) -> set[Path]:
+        with self._lock:
+            workers = list(self._workers.values())
+        paths = set()
+        for worker in workers:
+            with worker._lock:
+                session = worker._session
+            if isinstance(session, RecorderSession) and session.is_alive():
+                paths.update(session.active_paths())
+        return paths
+
     def record_segment(self, result: SegmentResult) -> None:
         with self._lock:
             self._stats["files"] += 1
@@ -1149,6 +1183,7 @@ class RecorderManager:
             "monitor": len(data_rooms),
             "live": sum(1 for room in data_rooms if room.get("is_live")),
             "recording": sum(1 for room in data_rooms if room.get("is_recording")),
+            "sessions": sum(1 for room in data_rooms if room.get("session_alive")),
             "error": sum(1 for room in data_rooms if room.get("status") == "error"),
         }
         return {
@@ -1179,5 +1214,5 @@ class RecorderManager:
             worker.join_all(timeout=max(0.05, deadline - time.monotonic()))
         with self._lock:
             self._workers.clear()
-        self._persist()
-        log.info("所有录制任务已停止，配置已保存")
+        if self.monitor and self._persist():
+            log.info("所有录制任务已停止，配置已保存")

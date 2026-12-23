@@ -1,6 +1,6 @@
 """跳舞检测：低画质检测流 + 音频节拍 + 人体动作。
 
-检测流永远不会写入磁盘，只用于计算“当前是否在跳舞”；确认跳舞后由
+检测时不写盘。可选的短时预录仅在正式开录后保存为独立文件。确认跳舞后由
 RoomWorker 启动正常的 RecorderSession 进行高画质录制。
 """
 
@@ -211,6 +211,7 @@ class DanceReading:
     pose_visible: bool = False
     pose_available: bool = False
     progress: float = 0.0
+    tail_remaining: float | None = None
     connected: bool = False
     updated_at: float = 0.0
     pose_speed: float = 0.0
@@ -248,6 +249,7 @@ class DanceGate:
         self.below_since: float | None = None
         self.since = 0.0
         self._last_now = 0.0
+        self._paused_at: float | None = None
 
     @property
     def dancing(self) -> bool:
@@ -281,6 +283,9 @@ class DanceGate:
                 self.state = "watching"
 
     def update(self, score: float, now: float) -> str:
+        if self._paused_at is not None and self.below_since is not None:
+            self.below_since += max(0., now - self._paused_at)
+        self._paused_at = None
         self._last_now = now
         if self.state != "dancing":
             if score >= self.start_threshold:
@@ -310,13 +315,15 @@ class DanceGate:
         return self.state
 
     def interrupt(self) -> None:
-        """检测流断开时调用：保留正在跳舞状态，清空积累中的计时器。"""
+        """短断流时冻结收尾计时，开始确认必须重新累计。"""
         self.above_since = None
-        self.below_since = None
+        if self.below_since is not None and self._paused_at is None:
+            self._paused_at = self._last_now
         if self.state == "starting":
             self.state = "watching"
 
     def reset(self, now: float | None = None) -> None:
+        self._paused_at = None
         """立即回到未跳舞状态（循环重播、检测流长时间失效时使用）。"""
         self.state = "watching"
         self.above_since = None
@@ -584,13 +591,13 @@ class DanceDetector:
                 log.info("循环重播画面已结束，恢复跳舞检测")
 
     # -------------------------------------------------------------- ingestion
-    def ingest_audio(self, pcm: bytes) -> None:
+    def ingest_audio(self, pcm: bytes, timestamp: float | None = None) -> None:
         if np is None or not pcm:
             return
         data = np.frombuffer(pcm, dtype="<i2")
         if data.size == 0:
             return
-        now = time.monotonic()
+        now = time.monotonic() if timestamp is None else timestamp
         with self._lock:
             self._audio_chunks.append(data.astype(np.float32) / 32768.0)
             self._audio_samples += int(data.size)
@@ -1248,6 +1255,34 @@ def _read_exact(stream: Any, size: int) -> bytes | None:
     return b"".join(chunks)
 
 
+def dual_output_command(source: list[str]) -> list[str]:
+    """One demuxer, two binary pipes. Keep pipe 2 free of diagnostics."""
+    cmd = source[:source.index("-an")]
+    cmd[cmd.index("-loglevel") + 1] = "quiet"
+    return cmd + ["-map", "0:v:0", *source[source.index("-an"):],
+                  "-map", "0:a:0", "-vn", "-ac", "1", "-ar", str(DETECT_AUDIO_RATE),
+                  "-f", "s16le", "pipe:2"]
+
+
+class PreRoll:
+    """Bounded, packet-aligned RAM buffer for the optional low-quality lead-in."""
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.blocks = deque()
+        self.size = 0
+
+    def push(self, data, now, seconds):
+        with self.lock:
+            self.blocks.append((now, data))
+            self.size += len(data)
+            while self.blocks and (self.size > 32 * 1024**2 or now - self.blocks[0][0] > seconds):
+                self.size -= len(self.blocks.popleft()[1])
+
+    def snapshot(self):
+        with self.lock:
+            return tuple(data for _, data in self.blocks)
+
+
 class DanceWatcher(threading.Thread):
     """拉取最低画质检测流并输出跳舞读数。不会写任何录制文件。"""
 
@@ -1278,6 +1313,7 @@ class DanceWatcher(threading.Thread):
         self._loop_active = False
         self._procs: list[subprocess.Popen[bytes]] = []
         self._procs_lock = threading.Lock()
+        self.buffer = PreRoll()
         self._stderr_tails: dict[int, deque[str]] = {}
 
     # ------------------------------------------------------------------- API
@@ -1314,12 +1350,33 @@ class DanceWatcher(threading.Thread):
             return self._info
 
     # -------------------------------------------------------------- processes
-    def _spawn(self, cmd: list[str]) -> subprocess.Popen[bytes] | None:
+    def _feed(self, source, decoder, seconds, buffer):
+        try:
+            while not self._stop_event.is_set():
+                data = _read_exact(source.stdout, 188 * 64)
+                if not data:
+                    break
+                buffer.push(data, time.monotonic(), seconds)
+                view = memoryview(data)
+                while view:
+                    n = decoder.stdin.write(view)
+                    if not n:
+                        return
+                    view = view[n:]
+        except (ValueError, OSError):
+            pass
+        finally:
+            try:
+                decoder.stdin.close()
+            except (ValueError, OSError):
+                pass
+
+    def _spawn(self, cmd: list[str], *, dual=False, pipe_input=False) -> subprocess.Popen[bytes] | None:
         creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         try:
             process = subprocess.Popen(
                 cmd,
-                stdin=subprocess.DEVNULL,
+                stdin=subprocess.PIPE if pipe_input else subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 bufsize=0,
@@ -1330,6 +1387,8 @@ class DanceWatcher(threading.Thread):
             return None
         with self._procs_lock:
             self._procs.append(process)
+        if dual:
+            return process
         tail: deque[str] = deque(maxlen=8)
         self._stderr_tails[id(process)] = tail
 
@@ -1422,7 +1481,7 @@ class DanceWatcher(threading.Thread):
         detector: DanceDetector,
         stats: dict[str, float],
     ) -> None:
-        stream = process.stdout
+        stream = process.stderr
         if stream is None:
             return
         chunk_size = int(DETECT_AUDIO_RATE * 0.2) * 2
@@ -1478,6 +1537,9 @@ class DanceWatcher(threading.Thread):
         gate = gate or self._gate
         reading = detector.reading(now)
         settings = self.manager.get_settings()
+        room = self.manager.get_room(self.room_id)
+        if room:
+            settings = room.detection_settings(settings)
         if connected:
             self._disconnected_since = 0.0
             gate.configure(
@@ -1495,9 +1557,12 @@ class DanceWatcher(threading.Thread):
             reading.state = gate.state
             reading.dancing = gate.dancing
             reading.progress = gate.progress
+            if gate.dancing and gate.below_since is not None:
+                reading.tail_remaining = max(0., gate.stop_seconds - (now - gate.below_since))
             self._note_loop_state(reading.loop_detected, reading.loop_period)
         else:
             if self._disconnected_since <= 0.0:
+                gate.interrupt()
                 self._disconnected_since = now
             grace = max(
                 DANCE_DISCONNECT_GRACE_MIN,
@@ -1616,16 +1681,24 @@ class DanceWatcher(threading.Thread):
                     normalize_proxy(settings.proxy),
                     headers=candidate.line.headers or None,
                 )
-                cmd_audio = build_detection_command(
-                    ffmpeg_path,
-                    candidate.url,
-                    "audio",
-                    normalize_proxy(settings.proxy),
-                    headers=candidate.line.headers or None,
-                )
-                video_proc = self._spawn(cmd_video)
-                audio_proc = self._spawn(cmd_audio) if video_proc is not None else None
-                if video_proc is None or audio_proc is None:
+                self._stderr_tails.clear()
+                self.buffer = PreRoll()
+                seconds = room_cfg.detection_settings(settings).pre_roll_seconds
+                cmd = dual_output_command(cmd_video)
+                source = None
+                if seconds and failures < 2:
+                    # Pass through low bitrate packets once, with a bounded ring before decoding.
+                    source = self._spawn(cmd_video[:cmd_video.index("-an")] + [
+                        "-map", "0:v:0", "-map", "0:a:0", "-c", "copy", "-f", "mpegts", "pipe:1"])
+                    if source:
+                        cmd = [str(ffmpeg_path), "-loglevel", "quiet", "-nostdin", "-f", "mpegts",
+                               "-probesize", "256k", "-analyzeduration", "1000000", "-i", "pipe:0",
+                               *cmd[cmd.index("-map"):]]
+                video_proc = self._spawn(cmd, dual=True, pipe_input=source is not None)
+                if video_proc and source:
+                    threading.Thread(target=self._feed, args=(source, video_proc, seconds, self.buffer),
+                                     daemon=True, name=f"preroll-{self.room_id}").start()
+                if video_proc is None:
                     self._terminate_children()
                     failures += 1
                     if failures in (1, 5, 10):
@@ -1668,7 +1741,7 @@ class DanceWatcher(threading.Thread):
                 )
                 audio_reader = threading.Thread(
                     target=self._reader_audio,
-                    args=(audio_proc, detector, stats),
+                    args=(video_proc, detector, stats),
                     name=f"dance-audio-{self.room_id}",
                     daemon=True,
                 )
@@ -1678,7 +1751,11 @@ class DanceWatcher(threading.Thread):
                 last_eval = 0.0
                 connected = False
                 while not self._stop_event.is_set():
-                    if video_proc.poll() is not None or audio_proc.poll() is not None:
+                    if (video_proc.poll() is not None or stats["video_done"] or stats["audio_done"]
+                            or (source and source.poll() is not None)):
+                        break
+                    updated_room = self.manager.get_room(self.room_id)
+                    if updated_room and updated_room.detection_settings(self.manager.get_settings()).pre_roll_seconds != seconds:
                         break
                     now = time.monotonic()
                     if not connected and (
@@ -1687,7 +1764,7 @@ class DanceWatcher(threading.Thread):
                         connected = True
                     if not connected and now - cycle_started > max(8.0, settings.stall_timeout):
                         break
-                    if connected and now - max(stats["last_video"], stats["last_audio"]) > max(
+                    if connected and now - min(stats["last_video"], stats["last_audio"]) > max(
                         5.0, settings.stall_timeout
                     ):
                         break

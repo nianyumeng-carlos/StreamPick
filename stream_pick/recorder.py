@@ -17,6 +17,8 @@ from typing import TYPE_CHECKING, Any
 from .config import GlobalSettings, RoomConfig, normalize_proxy
 from .ffmpeg_utils import http_header_args
 from .huya import DEFAULT_UA, HUYA_HOME, StreamCandidate, build_candidates, pick_quality
+from .media import check_space, probe
+from .naming import reserve_path
 from .models import RoomInfo, SegmentResult
 from .naming import format_duration, human_size, make_room_directory, make_segment_path, unique_path
 
@@ -65,7 +67,8 @@ def build_ffmpeg_command(
         "-nostats",
         "-loglevel",
         "warning",
-        "-y",
+        "-stats_period", "0.25", "-progress", "pipe:2",
+        "-y",  # Only for an exclusively reserved empty output.
     ]
     if proxy:
         cmd.extend(["-http_proxy", proxy])
@@ -101,7 +104,7 @@ def build_ffmpeg_command(
 MERGEABLE_SEGMENT_REASONS = ("end", "stalled")
 
 
-def group_reconnect_segments(segments: list[SegmentResult]) -> list[list[SegmentResult]]:
+def group_reconnect_segments(segments: list[SegmentResult], max_seconds=0, max_bytes=0) -> list[list[SegmentResult]]:
     """把同一会话中因断流连续产生的分段编为一组，供无损合并。
 
     一个分段如果不是因为断流结束（例如到达时长/大小上限、标题变化、
@@ -109,15 +112,25 @@ def group_reconnect_segments(segments: list[SegmentResult]) -> list[list[Segment
     """
     groups: list[list[SegmentResult]] = []
     current: list[SegmentResult] = []
+    elapsed = size = 0
     for segment in segments:
+        duration = segment.duration or max(0., segment.ended_at - segment.started_at)
         if current and (
-            segment.title != current[-1].title
+            (max_seconds and elapsed + duration > max_seconds + 1)
+            or (max_bytes and size + segment.size > max_bytes + 1048576)
+            or Path(segment.path).suffix.lower() != Path(current[-1].path).suffix.lower()
+            or Path(segment.path).parent != Path(current[-1].path).parent
+            or segment.title != current[-1].title
             or segment.quality != current[-1].quality
         ):
             # 标题或画质变化意味着换了一个新的直播版本，不能拼到旧文件里。
             groups.append(current)
             current = []
+        if not current:
+            elapsed = size = 0
         current.append(segment)
+        elapsed += duration
+        size += segment.size
         if segment.reason not in MERGEABLE_SEGMENT_REASONS:
             groups.append(current)
             current = []
@@ -190,8 +203,43 @@ class RecorderSession(threading.Thread):
         self._last_quality_warning = ""
         self._last_info_error_log = 0.0
         self._exit_reason = ""
+        self._phase = "connecting"
+        self._reading = None
+        self._samples = []
+        self._media_seconds = 0.
+        self._prior_seconds = self._prior_bytes = 0
+        self.disk_blocked = False
+        self.lead_in = ()
 
     # ------------------------------------------------------------------ API
+    def active_paths(self):
+        with self._lock:
+            paths = [Path(s.path) for s in self._completed_segments]
+            if self._current_path:
+                paths.append(self._current_path)
+        return {p.resolve() for p in paths}
+
+    def on_dance(self, reading):
+        with self._lock:
+            self._reading = (time.monotonic(), reading)
+
+    def _progress(self, seconds):
+        with self._lock:
+            self._media_seconds = max(self._media_seconds, seconds)
+            if not self._reading or (self._samples and seconds - self._samples[-1][0] < .19):
+                return
+            when, reading = self._reading
+            fresh = reading.get("connected") and time.monotonic() - when < 2
+            score = round(100 * reading.get("score", 0)) if fresh else -1
+            self._samples.append((round(seconds, 3), score, int(bool(reading.get("loop_detected")))))
+
+    def _index(self, segment, removed=()):
+        try:
+            self.manager.library.record(Path(segment.path), self.room_id, self._info.streamer,
+                                        segment.duration, segment.samples, segment.sensitivity, removed)
+        except Exception:
+            log.exception("%s 历史索引写入失败，视频仍保留", self._label())
+
     def on_info(self, info: RoomInfo) -> None:
         """由 RoomWorker 推送新的可录制信息（仅 live/replay 且有线路时调用）。"""
         with self._lock:
@@ -221,7 +269,8 @@ class RecorderSession(threading.Thread):
             now = time.time()
             return {
                 "active": self.is_alive() and not self._stop_event.is_set(),
-                "recording": True,
+                "recording": self._phase == "recording",
+                "phase": self._phase,
                 "session_started_at": self._session_started_at,
                 "duration": max(0.0, now - self._session_started_at),
                 "segment_duration": max(0.0, now - self._current_started_at) if self._current_started_at else 0.0,
@@ -333,6 +382,15 @@ class RecorderSession(threading.Thread):
 
     # ------------------------------------------------------------- main run
     def run(self) -> None:
+        try:
+            self._capture()
+        except Exception:
+            log.exception("%s 录制异常，保留已有分段", self._label())
+            self._exit_reason = "录制异常"
+        finally:
+            self._finalize()
+
+    def _capture(self) -> None:
         failures = 0
         while not self._stop_event.is_set():
             info = self._info_snapshot()
@@ -403,7 +461,23 @@ class RecorderSession(threading.Thread):
                 ext=settings.file_format,
                 template=settings.filename_template,
             )
+            try:
+                check_space(room_dir, settings.min_free_mb)
+                path = reserve_path(path)
+            except OSError as exc:
+                self.disk_blocked = True
+                self._exit_reason = str(exc)
+                log.error("%s 无法写入，30 秒后重试：%s", self._label(), exc)
+                self.manager.emit("disk_blocked", reason=str(exc), room_id=self.room_id)
+                break
+            quality_name = quality.name if quality else "服务器默认"
+            prior = self._completed_segments[-1] if self._completed_segments else None
+            if not prior or (prior.title, prior.quality, Path(prior.path).parent, Path(prior.path).suffix) != (
+                    segment_title, quality_name, path.parent, path.suffix):
+                self._prior_seconds = self._prior_bytes = 0
+            self._mark_current(_media_seconds=0., _samples=[])
             outcome = self._record_media(candidate, path, info, quality, start_dt, part, segment_title, settings)
+            self._mark_current(_phase="reconnecting")
             if outcome.started:
                 self._start_cover_download(info, room_dir, start_dt.timestamp())
 
@@ -420,7 +494,20 @@ class RecorderSession(threading.Thread):
                     cdn=candidate.line.cdn,
                     scheme=candidate.scheme,
                     reason=outcome.outcome,
+                    duration=self._media_seconds or outcome.runtime,
+                    samples=self._samples,
+                    sensitivity=room_cfg.detection_settings(settings).dance_sensitivity,
                 )
+                self._prior_seconds += finished.duration
+                self._prior_bytes += finished.size
+                if finished.reason in MERGEABLE_SEGMENT_REASONS:
+                    if settings.segment_minutes and self._prior_seconds >= settings.segment_minutes * 60:
+                        finished.reason = "duration_limit"
+                    elif settings.segment_size_mb and self._prior_bytes >= settings.segment_size_mb * 1048576:
+                        finished.reason = "size_limit"
+                if finished.reason not in MERGEABLE_SEGMENT_REASONS:
+                    self._prior_seconds = self._prior_bytes = 0
+                self._index(finished)
                 with self._lock:
                     self._session_segments += 1
                     self._session_bytes += outcome.size
@@ -452,6 +539,8 @@ class RecorderSession(threading.Thread):
                     self._current_size = 0
                     self._current_part = 0
 
+            if self.disk_blocked:
+                break
             if outcome.outcome == "fatal":
                 self._exit_reason = "FFmpeg 不可用"
                 break
@@ -531,8 +620,6 @@ class RecorderSession(threading.Thread):
             if self._wait_or_stop(backoff):
                 break
 
-        self._finalize()
-
     # ------------------------------------------------------ one media segment
     def _record_media(
         self,
@@ -547,6 +634,7 @@ class RecorderSession(threading.Thread):
     ) -> SegmentOutcome:
         ffmpeg_path = self.manager.ffmpeg_path()
         if ffmpeg_path is None:
+            path.unlink(missing_ok=True)
             return SegmentOutcome(outcome="fatal")
         cmd = build_ffmpeg_command(
             ffmpeg_path,
@@ -567,6 +655,7 @@ class RecorderSession(threading.Thread):
                 creationflags=creationflags,
             )
         except OSError as exc:
+            path.unlink(missing_ok=True)
             return SegmentOutcome(
                 outcome="start_failed",
                 stderr_tail=[str(exc)],
@@ -580,7 +669,12 @@ class RecorderSession(threading.Thread):
                 assert proc.stderr is not None
                 for raw_line in proc.stderr:
                     line = raw_line.decode("utf-8", errors="replace").strip()
-                    if line:
+                    if line.startswith("out_time_us="):
+                        try:
+                            self._progress(max(0., int(line.split("=")[1])/1e6))
+                        except ValueError:
+                            pass
+                    elif line and not line.partition("=")[0].replace("_", "").isalnum():
                         stderr_lines.append(line[:400])
             except Exception:  # noqa: BLE001
                 pass
@@ -603,16 +697,22 @@ class RecorderSession(threading.Thread):
             _current_size=0,
             _segment_started_epoch=start_dt.timestamp(),
         )
-        self._announce_started(info, quality_label, candidate, path)
-        self.manager.emit(
-            "segment_started",
-            room_id=self.room_id,
-            part=part,
-            path=str(path),
-            title=segment_title,
-            quality=quality_label,
-            cdn=candidate.line.cdn,
-        )
+        started = False
+        next_check = start_mono
+
+        def announce():
+            self._mark_current(_phase="recording")
+            self._announce_started(info, quality_label, candidate, path)
+            self.manager.emit("segment_started", room_id=self.room_id, part=part, path=str(path),
+                              title=segment_title, quality=quality_label, cdn=candidate.line.cdn)
+            if self.lead_in:
+                try:
+                    lead_path = reserve_path(path.with_name(f"{path.stem}-预录.ts"))
+                    with lead_path.open("wb") as handle:
+                        handle.writelines(self.lead_in)
+                except OSError as exc:
+                    log.warning("%s 无法保存预录：%s", self._label(), exc)
+                self.lead_in = ()
 
         outcome = "end"
         runtime = 0.0
@@ -626,6 +726,20 @@ class RecorderSession(threading.Thread):
                 size = path.stat().st_size
             except OSError:
                 size = 0
+            if not started and size > 0 and self._media_seconds > 0:
+                announce()
+                started = True
+            if now >= next_check:
+                next_check = now + 2
+                try:
+                    check_space(path.parent, settings.min_free_mb)
+                except OSError as exc:
+                    self.disk_blocked = True
+                    self._exit_reason = str(exc)
+                    log.error("%s %s", self._label(), exc)
+                    self.manager.emit("disk_blocked", reason=str(exc), room_id=self.room_id)
+                    outcome = "disk_full"
+                    break
             if size != last_size:
                 if size > last_size:
                     last_growth = now
@@ -645,10 +759,10 @@ class RecorderSession(threading.Thread):
             if settings.split_on_title_change and latest_title and latest_title != segment_title:
                 outcome = "title_changed"
                 break
-            if settings.segment_minutes > 0 and runtime >= settings.segment_minutes * 60:
+            if settings.segment_minutes > 0 and self._prior_seconds + (self._media_seconds or runtime) >= settings.segment_minutes * 60:
                 outcome = "duration_limit"
                 break
-            if settings.segment_size_mb > 0 and size >= settings.segment_size_mb * 1024 * 1024:
+            if settings.segment_size_mb > 0 and self._prior_bytes + size >= settings.segment_size_mb * 1024 * 1024:
                 outcome = "size_limit"
                 break
             if now - last_growth >= settings.stall_timeout:
@@ -669,7 +783,10 @@ class RecorderSession(threading.Thread):
         runtime = time.monotonic() - start_mono
         tail = list(stderr_lines)[-5:]
 
-        if size <= 0 and outcome in ("end", "stalled", "stop"):
+        if not started and size > 0 and self._media_seconds > 0:
+            announce()
+            started = True
+        if size <= 0:
             # 没有数据的失败尝试不保留空文件
             try:
                 path.unlink(missing_ok=True)
@@ -681,7 +798,7 @@ class RecorderSession(threading.Thread):
             outcome=outcome,
             runtime=runtime,
             size=size,
-            started=True,
+            started=started,
             returncode=returncode,
             stderr_tail=tail,
         )
@@ -731,7 +848,9 @@ class RecorderSession(threading.Thread):
         ffmpeg_path = self.manager.ffmpeg_path()
         if ffmpeg_path is None:
             return
-        for group in group_reconnect_segments(self._completed_segments):
+        settings = self.manager.get_settings()
+        for group in group_reconnect_segments(self._completed_segments, settings.segment_minutes * 60,
+                                              settings.segment_size_mb * 1048576):
             if len(group) >= 2:
                 self._merge_segment_group(group, ffmpeg_path)
 
@@ -741,7 +860,10 @@ class RecorderSession(threading.Thread):
         ffmpeg_path: Path,
     ) -> None:
         paths = [Path(segment.path) for segment in group]
-        if any(not path.is_file() or path.stat().st_size <= 0 for path in paths):
+        if len({p.resolve() for p in paths}) != len(paths):
+            log.warning("%s 分段路径重复，跳过合并", self._label())
+            return
+        if any(not path.is_file() or path.stat().st_size != s.size for path, s in zip(paths, group)):
             log.warning("%s 部分断流分段不存在或为空，保留原分段", self._label())
             return
         first = paths[0]
@@ -756,7 +878,16 @@ class RecorderSession(threading.Thread):
         temp_path = first.parent / f".merge-{token}{first.suffix}"
         creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
         try:
-            with list_path.open("w", encoding="utf-8") as handle:
+            settings = self.manager.get_settings()
+            check_space(first.parent, settings.min_free_mb, old_total)
+            stamps = [p.stat() for p in paths]
+            if len({(s.st_dev, s.st_ino) for s in stamps}) != len(paths):
+                return
+            inputs = [probe(ffmpeg_path, p) for p in paths]
+            if any(item["streams"] != inputs[0]["streams"] for item in inputs):
+                log.warning("%s 媒体参数不同，保留原分段", self._label())
+                return
+            with list_path.open("x", encoding="utf-8") as handle:
                 for path in paths:
                     escaped = path.resolve().as_posix().replace("'", "'\\''")
                     handle.write(f"file '{escaped}'\n")
@@ -788,6 +919,13 @@ class RecorderSession(threading.Thread):
                     self._label(),
                 )
                 return
+            output = probe(ffmpeg_path, temp_path)
+            expected = sum(i["duration"] for i in inputs)
+            if (output["streams"] != inputs[0]["streams"]
+                    or abs(output["duration"] - expected) > max(.75, expected * .005)
+                    or any(p.stat() != stamp for p, stamp in zip(paths, stamps))):
+                log.warning("%s 分段发生变化或合并校验失败，保留原片", self._label())
+                return
             os.replace(temp_path, first)
         except Exception as exc:  # noqa: BLE001 - 合并失败不能影响已录制文件
             log.warning("%s 断流分段自动合并失败，保留原分段：%s", self._label(), exc)
@@ -801,15 +939,27 @@ class RecorderSession(threading.Thread):
 
         removed_files = 0
         removed_bytes = 0
-        for path, segment in zip(paths[1:], group[1:]):
+        removed = []
+        for path, segment, stamp in zip(paths[1:], group[1:], stamps[1:]):
             try:
+                if path.stat() != stamp or path.samefile(first):
+                    continue
                 path.unlink()
+                removed.append(path)
             except OSError as exc:
                 log.warning("%s 无法删除已合并分段 %s：%s", self._label(), path.name, exc)
                 continue
             removed_files += 1
             removed_bytes += int(segment.size)
         # 第一段被合并结果覆盖；其余成功删除的分段从文件数和字节数中扣掉。
+        offset, samples = 0., []
+        for part, media in zip(group, inputs):
+            samples.extend((round(offset + t, 3), score, loop)
+                           for t, score, loop in part.samples if t < media["duration"])
+            offset += media["duration"]
+        group[0].duration = output["duration"]
+        group[0].samples = samples
+        self._index(group[0], removed)
         size_delta = merged_size - int(group[0].size) - removed_bytes
         with self._lock:
             self._session_segments = max(0, self._session_segments - removed_files)
@@ -835,7 +985,11 @@ class RecorderSession(threading.Thread):
             )
 
     def _finalize(self) -> None:
-        self._merge_reconnect_segments()
+        self._mark_current(_phase="merging")
+        try:
+            self._merge_reconnect_segments()
+        except Exception:
+            log.exception("%s 合并异常，请检查原片", self._label())
         if not self._exit_reason:
             if self._stop_reason_code:
                 self._exit_reason = STOP_REASON_LABELS.get(self._stop_reason_code, "录制已停止")

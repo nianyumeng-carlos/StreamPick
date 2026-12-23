@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import threading
 import sys
 import time
 import unicodedata
@@ -25,6 +26,9 @@ log = logging.getLogger("stream_pick")
 
 STATUS_LABELS = {
     "recording": "录制中",
+    "connecting": "正在连接",
+    "reconnecting": "断流重连",
+    "merging": "合并中",
     "live": "直播中",
     "replay": "轮播中",
     "offline": "未开播",
@@ -289,6 +293,44 @@ def _command_run(args: argparse.Namespace, manager: RecorderManager) -> int:
     return 0
 
 
+def _command_clips(args, manager):
+    from . import clips
+    from .media import parse_clock, probe
+
+    path = args.video.resolve(strict=True)
+    ffmpeg = manager.ffmpeg_path()
+    if not ffmpeg:
+        raise ValueError("请先配置 FFmpeg")
+    media = probe(ffmpeg, path)
+    library = manager.library
+    item = library.item(path)
+    cancel = threading.Event()
+    settings = manager.get_settings()
+
+    def report(fraction, label):
+        if sys.stderr.isatty():
+            print(f"\r{label}  {fraction:5.1%}", file=sys.stderr, end="", flush=True)
+
+    if args.analyze:
+        samples = clips.analyze(ffmpeg, path, media, cancel, report)
+        library.change(item, samples=samples, duration=media["duration"],
+                       sensitivity=settings.dance_sensitivity)
+    if args.range:
+        ranges = clips.normalize_ranges([(parse_clock(a), parse_clock(b)) for a, b in args.range],
+                                        media["duration"])
+    elif item["edits"] is not None and not args.analyze:
+        ranges = item["edits"]
+    else:
+        ranges = clips.highlights(item["samples"] or [], media["duration"], item["sensitivity"])
+    files = []
+    if args.export and ranges:
+        files = clips.export(ffmpeg, path, ranges, cancel, report, precise=args.export != "fast",
+                             combine=args.export == "collection", reserve=settings.min_free_mb)
+    print(json.dumps({"duration": media["duration"], "ranges": ranges, "files": list(map(str, files)),
+                      "analyzed": bool(item["samples"])}, ensure_ascii=False))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="stream-pick",
@@ -332,6 +374,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_remove = sub.add_parser("remove", help="删除直播间")
     p_remove.add_argument("room_id", help="房间号")
 
+    p_clips = sub.add_parser("clips", help="查看或导出本地视频的智能切片")
+    p_clips.add_argument("video", type=Path)
+    p_clips.add_argument("--analyze", action="store_true", help="在本机重新分析原片")
+    p_clips.add_argument("--range", nargs=2, metavar=("START", "END"), action="append",
+                         help="起止秒数或时分秒，可重复指定")
+    p_clips.add_argument("--export", choices=["exact", "fast", "collection"],
+                         help="精确 MP4、快速 MKV 或 MP4 合集")
     sub.add_parser("run", help="前台运行（自动录制所有已配置直播间，Ctrl+C 退出）")
     sub.add_parser("version", help="显示版本")
     return parser
@@ -352,7 +401,10 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == "check":
             return _command_check(args, config_path)
-        manager = RecorderManager(config_path)
+        manager = RecorderManager(config_path, monitor=args.command == "run",
+                                  query=args.command in ("list", "status"))
+        if args.command == "clips":
+            return _command_clips(args, manager)
         if args.command == "add":
             return _command_add(args, manager)
         if args.command == "list":

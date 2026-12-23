@@ -415,7 +415,7 @@ class EditRoomDialog(tk.Toplevel):
         self._on_changed = on_changed
         self._closed = False
         self._build()
-        center_window(self, parent, 590, 610)
+        center_window(self, parent, 620, 690)
         self.protocol("WM_DELETE_WINDOW", self._close)
         self.bind("<Escape>", lambda _e: self._close())
         apply_dark_titlebar(self)
@@ -545,6 +545,28 @@ class EditRoomDialog(tk.Toplevel):
                 justify="left",
             ).grid(row=4, column=0, columnspan=2, sticky="w", pady=(10, 0))
 
+        room = self.manager.get_room(self.room_id)
+        row = tk.Frame(body, bg=CARD)
+        row.grid(row=5, column=0, columnspan=2, sticky="w", pady=(12, 0))
+        levels = {"": "跟随全局", "low": "低", "normal": "标准", "high": "高"}
+        self.levels = {v: k for k, v in levels.items()}
+        self.level = tk.StringVar(value=levels.get(room.dance_sensitivity, "跟随全局"))
+        tk.Label(row, text="跳舞灵敏度", bg=CARD, fg=TEXT_SOFT, font=font(9)).pack(side="left")
+        ttk.Combobox(row, values=list(self.levels), textvariable=self.level,
+                     state="readonly", width=8).pack(side="left", padx=(6, 12))
+        self.timers = {}
+        for key, label, low, high, default in [
+            ("dance_start_seconds", "确认", 2, 60, 0), ("dance_stop_seconds", "收尾", 5, 300, 0),
+            ("pre_roll_seconds", "预录", 0, 30, -1),
+        ]:
+            value = getattr(room, key)
+            var = tk.StringVar(value="" if value == default else str(value))
+            tk.Label(row, text=label, bg=CARD, fg=TEXT_SOFT, font=font(9)).pack(side="left")
+            ttk.Entry(row, textvariable=var, width=5).pack(side="left", padx=(4, 8))
+            self.timers[key] = (var, label, low, high, default)
+        tk.Label(body, text="单位为秒，留空跟随全局。确认 2–60，收尾 5–300，预录 0–30。",
+                 bg=CARD, fg=MUTED, font=font(9)).grid(row=6, column=0, columnspan=2, sticky="w", pady=(6, 0))
+
         # 保存目录
         folder = str(data.get("folder") or "")
         box = tk.Frame(
@@ -596,8 +618,15 @@ class EditRoomDialog(tk.Toplevel):
         cdn = self.cdn_var.get()
         cdn = "auto" if cdn == AUTO_LABEL else cdn
         try:
+            detection = {"dance_sensitivity": self.levels[self.level.get()]}
+            for key, (var, label, low, high, default) in self.timers.items():
+                raw = var.get().strip()
+                if raw and (not raw.isdecimal() or not low <= int(raw) <= high):
+                    raise ValueError(f"{label}时间应为 {low}–{high} 秒")
+                detection[key] = int(raw) if raw else default
             self.manager.update_room(
                 self.room_id,
+                detection=detection,
                 auto_record=bool(self.auto_var.get()),
                 quality=quality,
                 cdn=cdn,

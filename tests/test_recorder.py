@@ -1,7 +1,8 @@
 import unittest
 import threading
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+from stream_pick.config import GlobalSettings
 from pathlib import Path
 
 from stream_pick.models import SegmentResult
@@ -128,6 +129,8 @@ class ReconnectMergeTests(unittest.TestCase):
             calls = []
             session.manager = SimpleNamespace(
                 room_name=lambda room_id: "主播",
+                get_settings=GlobalSettings,
+                library=Mock(),
                 record_merge=lambda **kwargs: calls.append(kwargs),
             )
             group = [
@@ -141,7 +144,10 @@ class ReconnectMergeTests(unittest.TestCase):
                 Path(cmd[-1]).write_bytes(b"AAABBBB")
                 return SimpleNamespace(returncode=0, stderr=b"")
 
-            with patch("stream_pick.recorder.subprocess.run", side_effect=fake_run):
+            media = [{"duration": n, "streams": ["video"]} for n in (1, 1, 2)]
+            with patch("stream_pick.recorder.probe", side_effect=media), patch(
+                "stream_pick.recorder.subprocess.run", side_effect=fake_run
+            ):
                 session._merge_segment_group(group, Path("ffmpeg"))
 
             self.assertEqual(first.read_bytes(), b"AAABBBB")
@@ -169,13 +175,16 @@ class ReconnectMergeTests(unittest.TestCase):
             calls = []
             session.manager = SimpleNamespace(
                 room_name=lambda room_id: "主播",
+                get_settings=GlobalSettings,
+                library=Mock(),
                 record_merge=lambda **kwargs: calls.append(kwargs),
             )
             group = [
                 make_segment(1, "end", str(first)),
                 make_segment(2, "stop", str(second)),
             ]
-            with patch(
+            group[0].size, group[1].size = 3, 4
+            with patch("stream_pick.recorder.probe", return_value={"duration": 1, "streams": []}), patch(
                 "stream_pick.recorder.subprocess.run",
                 return_value=SimpleNamespace(returncode=1, stderr=b"bad"),
             ):

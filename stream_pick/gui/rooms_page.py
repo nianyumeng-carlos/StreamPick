@@ -38,6 +38,9 @@ FILTERS = [
 ]
 
 STATUS_STYLES: dict[str, tuple[str, str, str]] = {
+    "connecting": ("正在连接", "#7CBBFF", "#162738"),
+    "reconnecting": ("断流重连", "#FFC857", "#362B19"),
+    "merging": ("合并中", "#C7A5FF", "#211B30"),
     "recording": ("录制中", "#FF9AA3", "#2E1B21"),
     "live": ("直播中", GREEN, "#132A20"),
     "replay": ("轮播中", "#C7A5FF", "#211B30"),
@@ -319,7 +322,7 @@ class RoomCard:
         show_dance = (
             bool(data.get("dance_mode"))
             and live_status == "live"
-            and not is_recording
+            and not data.get("manual_force")
         )
         if show_dance:
             running = bool(dance.get("running"))
@@ -334,6 +337,11 @@ class RoomCard:
                 text = "跳舞检测中…"
             if progress > 0 and not dancing:
                 text += f"（{min(99, int(progress * 100))}%）"
+            if running and dance.get("tail_remaining") is not None:
+                text = "停舞收尾 · 剩余 " + format_duration(float(dance["tail_remaining"])) + " · 恢复跳舞将继续录制"
+            if running and dance.get("connected"):
+                text += "   动作 {:.0%}  节拍 {:.0%}  综合 {:.0%}".format(
+                    dance.get("pose_score", 0), dance.get("audio_score", 0), dance.get("score", 0))
             self.dance_label.configure(
                 text=truncate(text, 74), fg=GREEN if dancing else TEXT_SOFT
             )
@@ -343,7 +351,7 @@ class RoomCard:
             self.dance_label.pack_forget()
 
         self._settle_pending(is_recording)
-        self._update_primary(status, live_status, is_recording)
+        self._update_primary(status, live_status, bool(data.get("session_alive", is_recording)))
         self._update_recording(data, settings, is_recording)
 
     def _clear_pending(self) -> None:
@@ -437,7 +445,7 @@ class RoomCard:
         if self._pending_action is not None:
             return
         room_id = str(self.data.get("room_id") or "")
-        recording = bool(self.data.get("is_recording"))
+        recording = bool(self.data.get("session_alive", self.data.get("is_recording")))
         pending = "stop" if recording else "start"
         self._pending_action = pending
         self.primary_btn.configure(
@@ -453,7 +461,7 @@ class RoomCard:
             self._update_primary(
                 str(self.data.get("status") or ""),
                 str(self.data.get("live_status") or ""),
-                bool(self.data.get("is_recording")),
+                bool(self.data.get("session_alive", self.data.get("is_recording"))),
             )
             messagebox.showerror("操作失败", str(exc), parent=self.outer.winfo_toplevel())
             return
@@ -472,7 +480,7 @@ class RoomCard:
         self._update_primary(
             str(self._last_data.get("status") or ""),
             str(self._last_data.get("live_status") or ""),
-            bool(self._last_data.get("is_recording")),
+            bool(self._last_data.get("session_alive", self._last_data.get("is_recording"))),
         )
 
     def _open_folder(self) -> None:

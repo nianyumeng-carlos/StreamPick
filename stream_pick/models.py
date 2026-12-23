@@ -125,3 +125,6 @@ class SegmentResult:
     cdn: str
     scheme: str
     reason: str
+    duration: float = 0.0
+    samples: list = field(default_factory=list)
+    sensitivity: str = "normal"

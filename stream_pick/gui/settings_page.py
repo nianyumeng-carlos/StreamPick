@@ -128,6 +128,8 @@ class SettingsPage(tk.Frame):
         )
         self.var_dance_start_seconds = tk.StringVar(value=str(settings.dance_start_seconds))
         self.var_dance_stop_seconds = tk.StringVar(value=str(settings.dance_stop_seconds))
+        self.var_pre_roll = tk.StringVar(value=str(settings.pre_roll_seconds))
+        self.var_min_free = tk.StringVar(value=str(settings.min_free_mb))
         self.var_ffmpeg_path = tk.StringVar(value=settings.ffmpeg_path)
         self.var_minimize_to_tray = tk.BooleanVar(value=settings.minimize_to_tray)
         self.var_notify = tk.BooleanVar(value=settings.notify)
@@ -368,6 +370,15 @@ class SettingsPage(tk.Frame):
             "连续未检测到跳舞超过该时长后停止录制；默认 180 秒（3 分钟），"
             "期间再次检测到跳舞会继续写入同一文件，不会中断成新文件。",
         )
+
+        ctrl = self._control(body, 6, "开场预录")
+        ttk.Entry(ctrl, textvariable=self.var_pre_roll, width=9).pack(side="left")
+        tk.Label(ctrl, text="秒（0–30，0 关闭）", bg=CARD, fg=MUTED, font=font(9)).pack(side="left", padx=8)
+        self._hint(body, 7, "仅跳舞模式。每个房间最多占用 32 MB 内存，确认开录后另存低画质预录 TS，实际时长受码率和关键帧影响。")
+        ctrl = self._control(body, 8, "磁盘预留空间")
+        ttk.Entry(ctrl, textvariable=self.var_min_free, width=9).pack(side="left")
+        tk.Label(ctrl, text="MB（所有模式，0 关闭）", bg=CARD, fg=MUTED, font=font(9)).pack(side="left", padx=8)
+        self._hint(body, 9, "低于预留空间时停止写入并定期重试，不会自动删除录播。")
 
     def _build_naming_section(self, parent: tk.Misc) -> None:
         body = self._section(
@@ -784,6 +795,8 @@ class SettingsPage(tk.Frame):
             dance_stop_seconds=self._parse_int(
                 self.var_dance_stop_seconds, "停舞后继续录制", 5, 300
             ),
+            pre_roll_seconds=self._parse_int(self.var_pre_roll, "开场预录", 0, 30),
+            min_free_mb=self._parse_int(self.var_min_free, "磁盘预留空间", 0, 2_000_000),
             ffmpeg_path=self.var_ffmpeg_path.get().strip(),
             proxy=proxy,
             cookies_file=self.var_cookies_file.get().strip(),
@@ -860,6 +873,8 @@ class SettingsPage(tk.Frame):
         )
         self.var_dance_start_seconds.set(str(defaults.dance_start_seconds))
         self.var_dance_stop_seconds.set(str(defaults.dance_stop_seconds))
+        self.var_pre_roll.set(str(defaults.pre_roll_seconds))
+        self.var_min_free.set(str(defaults.min_free_mb))
         self.var_ffmpeg_path.set(defaults.ffmpeg_path)
         self.var_minimize_to_tray.set(defaults.minimize_to_tray)
         self.var_notify.set(defaults.notify)

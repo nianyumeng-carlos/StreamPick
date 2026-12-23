@@ -4,9 +4,11 @@
 
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $PSScriptRoot
-$Version = "1.4.6"
+$VersionFile = Join-Path $Root "stream_pick\__init__.py"
+$Version = (Select-String -LiteralPath $VersionFile -Pattern '^__version__ = "([0-9.]+)"').Matches.Groups[1].Value
+if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw "无法读取版本号" }
 $ReleaseName = "StreamPick-$Version-win64"
-$ReleaseDir = Join-Path $Root "release\StreamPick"
+$ReleaseDir = Join-Path $Root "release\StreamPick-$Version"
 $ZipPath = Join-Path $Root "release\$ReleaseName.zip"
 
 Push-Location $Root
@@ -16,6 +18,9 @@ try {
     if ($LASTEXITCODE -ne 0) {
         throw "缺少构建依赖，请先运行：python -m pip install -r requirements-build.txt"
     }
+
+    python -c "import tkinter; root = tkinter.Tk(); root.withdraw(); print('Tk', root.tk.eval('info patchlevel')); root.destroy()"
+    if ($LASTEXITCODE -ne 0) { throw "Tcl/Tk 初始化失败，无法构建图形界面" }
 
     Write-Host "==> 构建图形界面 StreamPick.exe" -ForegroundColor Cyan
     python -m PyInstaller --noconfirm --clean --onefile --windowed `
@@ -74,10 +79,8 @@ try {
     Copy-Item -LiteralPath "README.md" -Destination $ReleaseDir -Force
     Copy-Item -LiteralPath "LICENSE" -Destination $ReleaseDir -Force
     $DocsTarget = Join-Path $ReleaseDir "docs"
-    if (Test-Path -LiteralPath $DocsTarget) {
-        Remove-Item -LiteralPath $DocsTarget -Recurse -Force
-    }
-    Copy-Item -LiteralPath "docs" -Destination $ReleaseDir -Recurse
+    New-Item -ItemType Directory -Force -Path $DocsTarget | Out-Null
+    Copy-Item -Path "docs\*" -Destination $DocsTarget -Recurse -Force
     New-Item -ItemType Directory -Force -Path (Join-Path $ReleaseDir "logs") | Out-Null
 
     if ($BundleFfmpeg) {
@@ -87,15 +90,20 @@ try {
             throw "未找到 FFmpeg，无法使用 -BundleFfmpeg。"
         }
         Copy-Item -LiteralPath $ffmpeg -Destination (Join-Path $ReleaseDir "ffmpeg.exe")
+        foreach ($tool in @("ffprobe.exe", "ffplay.exe")) {
+            $toolPath = Join-Path (Split-Path $ffmpeg -Parent) $tool
+            if (Test-Path -LiteralPath $toolPath) {
+                Copy-Item -LiteralPath $toolPath -Destination $ReleaseDir -Force
+            } elseif ($tool -eq "ffprobe.exe") {
+                throw "智能切片需要同目录下的 ffprobe.exe"
+            }
+        }
         Write-Host "已附带 FFmpeg：$ffmpeg"
     }
 
     # 压缩包使用干净的临时目录，避免把发布目录里保留的用户 config/recordings 打进发布包。
-    $StageRoot = Join-Path $Root "build\package"
+    $StageRoot = Join-Path $Root ("build\package-" + [Guid]::NewGuid().ToString("N"))
     $StageDir = Join-Path $StageRoot "StreamPick"
-    if (Test-Path -LiteralPath $StageRoot) {
-        Remove-Item -LiteralPath $StageRoot -Recurse -Force
-    }
     New-Item -ItemType Directory -Force -Path $StageDir | Out-Null
     Copy-Item -LiteralPath "dist\StreamPick.exe" -Destination $StageDir
     Copy-Item -LiteralPath "dist\stream-pick.exe" -Destination $StageDir
@@ -104,13 +112,19 @@ try {
     Copy-Item -LiteralPath "docs" -Destination $StageDir -Recurse
     New-Item -ItemType Directory -Force -Path (Join-Path $StageDir "logs") | Out-Null
     if ($BundleFfmpeg -and (Test-Path -LiteralPath (Join-Path $ReleaseDir "ffmpeg.exe"))) {
-        Copy-Item -LiteralPath (Join-Path $ReleaseDir "ffmpeg.exe") -Destination $StageDir
+        foreach ($tool in @("ffmpeg.exe", "ffprobe.exe", "ffplay.exe")) {
+            $toolPath = Join-Path $ReleaseDir $tool
+            if (Test-Path -LiteralPath $toolPath) {
+                Copy-Item -LiteralPath $toolPath -Destination $StageDir
+            }
+        }
     }
-    if (Test-Path -LiteralPath $ZipPath) {
-        Remove-Item -LiteralPath $ZipPath -Force
+    $TempZip = Join-Path $StageRoot "package.zip"
+    Compress-Archive -Path $StageDir -DestinationPath $TempZip -CompressionLevel Fastest
+    Move-Item -LiteralPath $TempZip -Destination $ZipPath -Force
+    if ((Resolve-Path -LiteralPath $StageRoot).Path.StartsWith((Join-Path $Root "build\package-"))) {
+        Remove-Item -LiteralPath $StageRoot -Recurse -Force
     }
-    Compress-Archive -Path $StageDir -DestinationPath $ZipPath -CompressionLevel Optimal
-    Remove-Item -LiteralPath $StageRoot -Recurse -Force
     Write-Host "==> 构建完成" -ForegroundColor Green
     Write-Host "发布目录：$ReleaseDir"
     Write-Host "压缩包：$ZipPath"

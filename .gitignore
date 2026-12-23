@@ -8,6 +8,7 @@ release/
 .smoke/
 .inspect/
 config.json
+*.history.sqlite3*
 logs/
 recordings/
 .venv/

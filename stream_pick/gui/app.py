@@ -24,6 +24,7 @@ from .dialogs import AddRoomDialog, EditRoomDialog
 from .logs_page import LogsPage
 from .rooms_page import RoomsPage
 from .settings_page import SettingsPage
+from .studio import Studio
 from .theme import (
     ACCENT,
     BG,
@@ -50,6 +51,7 @@ WINDOW_TITLE = "拾流 StreamPick"
 MUTEX_NAME = "Local\\StreamPick.GUI.v1"
 NAV_ITEMS = [
     ("rooms", "直播间", "rooms"),
+    ("studio", "历史与切片", "studio"),
     ("settings", "设置", "settings"),
     ("logs", "日志", "logs"),
 ]
@@ -152,6 +154,9 @@ def _draw_nav_icon(canvas: tk.Canvas, kind: str, color: str) -> None:
     if kind == "rooms":
         for x, y in ((2, 2), (10, 2), (2, 10), (10, 10)):
             canvas.create_rectangle(x, y, x + 6, y + 6, outline=color, width=2)
+    elif kind == "studio":
+        canvas.create_rectangle(1, 3, 17, 15, outline=color, width=2)
+        canvas.create_polygon(7, 6, 12, 9, 7, 12, fill=color)
     elif kind == "settings":
         for y, knob in ((4, 7), (9, 12), (14, 5)):
             canvas.create_line(2, y, 16, y, fill=color, width=1)
@@ -422,7 +427,9 @@ class StreamPickApp:
         self.rooms_page = RoomsPage(self.page_container, self)
         self.settings_page = SettingsPage(self.page_container, self)
         self.logs_page = LogsPage(self.page_container, self)
+        self.studio = Studio(self.page_container, self)
         self.pages = {
+            "studio": self.studio,
             "rooms": self.rooms_page,
             "settings": self.settings_page,
             "logs": self.logs_page,
@@ -713,7 +720,9 @@ class StreamPickApp:
             self._force_snapshot = True
             if self._quitting:
                 continue
-            if kind == "recording_started":
+            if kind == "disk_blocked":
+                self._notify("录制暂停", payload["reason"])
+            elif kind == "recording_started":
                 name = str(payload.get("name") or "主播")
                 title = str(payload.get("title") or "未命名直播")
                 self._notify("开始录制", f"{name} 开始录制\n{truncate(title, 56)}")
@@ -841,7 +850,7 @@ class StreamPickApp:
             return
         recording = 0
         if self._last_snapshot:
-            recording = int((self._last_snapshot.get("counts") or {}).get("recording") or 0)
+            recording = int((self._last_snapshot.get("counts") or {}).get("sessions") or 0)
         if recording > 0:
             message = (
                 f"当前有 {recording} 个直播间正在录制。\n"
@@ -859,6 +868,10 @@ class StreamPickApp:
                 confirmed = _show_yes_no(f"退出{APP_DISPLAY_NAME}", message)
             if not confirmed:
                 return
+        if self.studio.busy:
+            if not messagebox.askyesno("正在处理视频", "退出将取消当前任务，确定退出吗？", parent=self.root):
+                return
+            self.studio.cancel.set()
         self._quitting = True
         self._force_snapshot = False
         if self._tick_after is not None:

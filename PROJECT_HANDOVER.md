@@ -1,6 +1,6 @@
 # StreamPick 项目交接与长期会话记忆
 
-> 最后更新：2026-12-22 20:22（Asia/Shanghai）
+> 最后更新：2026-12-23 14:24（Asia/Shanghai）
 > 维护对象：后续接手本项目的任意 AI / Agent / 开发者
 > 项目目录：`D:\AISL\StreamPick`
 > GitHub：<https://github.com/nianyumeng-carlos/StreamPick>
@@ -14,17 +14,17 @@
 
 ## 1. 当前状态快照
 
-- 当前版本：**1.4.6**
-- 当前分支：`main`；最新代码提交：`3073df0 feat: keep recording through short dance breaks`；最新文档提交：`7915533`（项目迁移记录）
-- 最新发布：**v1.4.6**，GitHub Release：<https://github.com/nianyumeng-carlos/StreamPick/releases/tag/v1.4.6>
-- 最新发布包：`StreamPick-1.4.6-win64.zip`，325,864,618 字节，SHA-256 `4ead4b287709ffa52defb0ac7bdad6d60229a32b3c9e4a2480af84139e606691`
-- 测试：**110 项全部通过**；命令：`python -m unittest discover -s tests -v`
+- 当前版本：**1.7.0**（本机，尚未发布到 GitHub）
+- 当前分支：`main`；1.7.0 本地更新基于 `540bc8b`，未推送。
+- 上次核验的线上发布：**v1.4.6**，GitHub Release：<https://github.com/nianyumeng-carlos/StreamPick/releases/tag/v1.4.6>
+- 上次线上发布包：`StreamPick-1.4.6-win64.zip`，325,864,618 字节，SHA-256 `4ead4b287709ffa52defb0ac7bdad6d60229a32b3c9e4a2480af84139e606691`
+- 测试：2026-12-23 本机复跑 **131 项全部通过**，命令为 `python -m unittest discover -s tests -v`。上次发布记录中的 v1.4.6 资产状态为 `uploaded`，本次未重新查询远端。
 - 配置：打包版为 `%APPDATA%\StreamPick\config.json`（格式版本 2）；日志在 `%APPDATA%\StreamPick\logs\stream-pick.log`
-- 用户正在使用的运行目录是 `release\StreamPick\`（运行中的 exe 可能锁定该目录），新的版本化构建在 `release\StreamPick-1.4.6\`
-- 安装状态（2026-12-22）：`release\StreamPick\` 已更新为 **1.4.6**；`config.json`、`recordings\`、`logs\` 原样保留，安装时未发现 StreamPick 进程在运行，未找到桌面/开始菜单快捷方式需要更新。
+- 用户正在使用的运行目录是 `release\StreamPick\`（运行中的 exe 可能锁定该目录），新的版本化构建在 `release\StreamPick-1.7.0\`
+- 安装状态（2026-12-23）：`release\StreamPick\` 已更新为 **1.7.0**；`config.json`、`recordings\`、`logs\` 原样保留，安装时未发现 StreamPick 进程在运行，未找到桌面/开始菜单快捷方式需要更新。
 - 项目迁移（2026-12-22 20:22）：主项目、图标概念目录和训练计划已从 `D:\AIJM\AITRA` 迁移到 `D:\AISL`；`D:\AISL\StreamPick\` 是当前项目目录。用户配置 `record_root` 已更新为 `D:\AISL\StreamPick\release\StreamPick\recordings`，原配置备份为 `%APPDATA%\StreamPick\config.before-move-20261222.json`。`D:\AIJM\AITRA` 只保留无关文件（`work`、pelican、考勤表），未迁移。
-- 当前没有未完成的代码修复或待发布版本；**有一个已保存但尚未开工的后续项目：本地跳舞识别模型训练计划**，见第 9 节。
-- 最近一次会话任务：将 StreamPick 及本项目相关文件迁移到 `D:\AISL`，更新用户配置中的录制目录和文档路径（见日志末尾）。
+- 本地 1.7.0 已处理第 7 节列出的评审问题。用户明确目前没有训练计划，未进行训练或采集。
+- 最近一次会话任务为升级到 1.7.0，重点为智能切片、历史管理和录制可靠性。详见第 5 节和日志末尾。
 
 ### 本机关键路径
 
@@ -105,12 +105,22 @@
 | 1.4.4 | `baa72f2` | 2026-12-22 | 同一会话断流碎片用 FFmpeg concat 无损合并；定时/大小上限和标题变化仍保持分段 |
 | 1.4.5 | `b332e21` | 2026-12-22 | 仅跳舞增加画面运动佐证，消除空椅/吃饭等静态幻影姿态误触发 |
 | 1.4.6 | `3073df0` | 2026-12-22 | 停舞后继续录制默认 180 秒；期间恢复跳舞继续同一文件；旧配置 25 秒默认值自动迁移为 180 秒 |
+| 1.7.0 | 本地版本 | 2026-12-23 | 智能切片、历史、预录、房间参数、磁盘保护和重连修复 |
 
 GitHub 仓库：<https://github.com/nianyumeng-carlos/StreamPick>（前身名为 `HuyaRecorder`，已公开，MIT）。
 
 ---
 
 ## 5. 技术架构与细节
+
+### 1.7.0 更新（以下旧版架构细节有冲突时以此处及代码为准）
+
+- `library.py` 在配置旁建立按文件路径、大小和修改时间识别的 SQLite 历史索引。新录制完成后入库。扫描原录制目录或打开单个旧文件可补录历史，活跃会话文件和切片目录会从扫描结果中排除。标记、收藏、误判反馈留在本机，移动或替换源文件后需重新分析。
+- `recorder.py` 依据 FFmpeg 的 out_time_us 记录检测分数。重连合并使用 ffprobe 获取各片实际时长以平移时间轴，先检查重复路径、文件身份、音视频参数、磁盘和输出时长，失败保留碎片。独占文件名、按组累计分段额度、确认落盘后通知。默认预留 1024 MB。查询命令不启动录制，配置更新成功写盘后才切换内存状态。
+- `dance.py` 使用一个检测输入、两个二进制输出管道。可选 0–30 秒低清预录，默认关闭，经 MPEG-TS 透传至每间最多 32 MB 的内存缓冲。开录后单独保存预录 TS 文件。短断流冻结收尾，恢复动作清零；长断流仍受保护。房间可覆盖灵敏度、开始/停止时间及预录秒数。
+- `clips.py`、`media.py`、`gui/studio.py` 提供时间轴、按分数划分舞段、本机旧片分析、定位预览、增删改、分开、撤销、选段或全部导出、精确 MP4、关键帧 MKV 和 MP4 合集。CLI 子命令 `clips` 支持 `--analyze`、重复 `--range` 和 `--export`。工作流依赖 ffmpeg 和 ffprobe，播放选段使用同目录 ffplay。实时预估可能与原片有时差。
+- 版本号取自 `stream_pick/__init__.py`。构建脚本检查 Tk 初始化，只向版本化目录写入；保持 UTF-8 BOM。沙箱缺少可用 Tcl/Tk，可能跳过 GUI 测试或打包遗漏 tkinter。应使用完整本机 Tk 环境。项目当前有 131 项测试，源码入口与配置格式仍兼容旧版。
+
 
 ### 5.1 运行入口与目录
 
@@ -341,6 +351,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build.ps1
 
 ## 7. 已知限制与风险
 
+2026-12-23 对 1.4.6 的离线评审发现，已在本机 1.7.0 处理。以下保留原故障描述便于回归：
+
+- **自定义文件名冲突可能丢失成片**。`{title}` 等模板可让重连前后指向同一路径。录制命令带 `-y`，合并又会在替换首段后删除后续同路径的文件。建议录制时独占新路径，合并前检查文件是否重复，清理时保护输出文件。
+- **短断流会重置停舞计时**。`DanceWatcher` 重连时调用 `DanceGate.interrupt()` 清空 `below_since`，反复短断可能持续延长录制。建议保留已确认的低分时长，断流时暂停累计，恢复舞蹈时清零，保留现有长断流保护及同一文件续录行为。
+- **分段上限仅按单次连接检查**。同标题同画质的重连碎片合并时没有累计时长和大小限制。建议录制和合并使用一致的累计预算。
+- **状态与副作用**。`list/status` 构造管理器会为已有房间启动监控并可能自动录制。FFmpeg 无输出时也会发开始事件。`_persist()` 返回失败后 `update_settings()` 仍报告成功。建议拆开查询与录制，等实际写入再通知，并向调用方返回持久化失败。
+
 - **平台接口易变**：TikTok 原生接口非公开稳定协议；小红书依赖 `xhshow` 签名；YouTube 常需 cookies；快手容易限流；虎牙 WUP 签名可能随时变动；PandaTV 停服。
 - **仅跳舞检测不是模型**：规则 + MediaPipe Pose（轻量）容易受遮挡、镜头切换、分屏、低画质、多人或大幅手势影响；纯近景舞蹈、PK 小画面跳舞可能漏判/误判。当前 1.4.5/1.4.6 已通过大量离线回放与参数门控降低误报，但不应宣称 100%。
 - **延迟与资源**：开始确认 5 秒 + 检测流初始化 2–5 秒，舞蹈开头可能被切掉；检测流 + 正式录制同时运行都要网络和少量 CPU。停舞后继续 180 秒会额外占用约 3 分钟录制文件空间（按用户当前设置为准）。
@@ -385,7 +402,7 @@ $env:HTTP_PROXY='http://127.0.0.1:7890'; $env:HTTPS_PROXY='http://127.0.0.1:7890
   - 计划文件：`D:\AISL\dance-model-training-plan.md`。
   - 用户已确认：PK/连麦分屏中其他主播跳舞也算；允许使用现有录播和从关注的直播间采集低画质训练片段；电脑有 NVIDIA 独立显卡（计划中记录为 RTX 4060 Ti 8GB、i5-12600KF、32GB 内存）；希望本地训练/运行、token 成本低。
   - 用户明确要求**先不要开工，开始训练时再通知**。在没有用户明确指令前不要开始数据采集、安装训练依赖或训练模型。
-- 无其他已知未完成修复。后续新问题请按 `AGENTS.md` 记录到第 10 节日志。
+- 1.7.0 后续可用实际多平台长录检验重连、预录质量和舞段边界。用户 2026-12-23 明确暂时没有训练识别模型计划，旧计划仅作存档。
 
 ---
 
@@ -504,3 +521,19 @@ $env:HTTP_PROXY='http://127.0.0.1:7890'; $env:HTTPS_PROXY='http://127.0.0.1:7890
 - 验证：`D:\AISL\StreamPick\release\StreamPick\stream-pick.exe version` → `StreamPick 1.4.6`；用户配置读取为 8 个直播间且录制目录指向新路径；源目录仅剩无关文件；文档中的可执行路径、训练计划路径和命令示例已更新为新路径（迁移记录中的旧路径仅作为历史说明）。
 - 发布/提交：`7915533`（docs: migrate project directory to D:\AISL）；未新增 Release、未升级版本。
 - 待办/备注：后续所有命令和文档使用 `D:\AISL\StreamPick`；`work` 内混有与本项目无关的数据，不要迁移或删除。
+
+### 2026-12-23 13:48 拾流 1.4.6 项目评审
+
+- 用户询问项目有哪些值得改进的点，未要求实施或发布。
+- 阅读录制、命名、跳舞检测、管理器、GUI、CLI 和测试。在临时目录用 FFmpeg 生成两段各 2 秒的合成 FLV，使用 `{title}` 模板使路径重复，调用实际合并流程后目录为空。模拟四段各 40 分钟的重连记录，分组结果为一组 160 分钟。模拟停舞后持续低分，正常 180 秒退出，每 120 秒短断一次则 600 秒后仍为 dancing。
+- 验证命令为 `python -m unittest discover -s tests -v`。沙箱中 106 项通过且 Tk 类跳过，本机环境复跑 110 项全部通过。另用临时 Python 脚本验证上述情况及模拟直播间的 list/status 各启动一次测试会话、无效本地输入 0 字节仍发开录事件、模拟拒写后轮询间隔内存 91 秒而磁盘仍为 10 秒。未连接真实直播。
+- 仅修改 `PROJECT_HANDOVER.md`，未改程序、用户配置或录播。未提交、未推送、未新增 tag 或 Release。评审发现见第 7 节，建议优先保护录播文件并修正停舞计时，未确定实施计划。训练保持暂缓。
+
+### 2026-12-23 14:24 拾流 1.7.0 智能切片和录制升级
+
+- 用户要求按评审建议更新至 1.7.0，着重优化智能切片并优化项目，暂时没有训练模型计划。
+- 改动涉及 stream_pick 的 clips、media、library、gui/studio、app、设置、房间卡片、房间对话框、CLI、配置、管理器、录制、命名、模型数据结构、跳舞检测及版本号，另更新测试、构建脚本、README、AGENTS、忽略项和交接文档。实现与限制见第 5 节 1.7.0 更新。
+- 验证：本机 `python -m unittest discover -s tests -v` 共 131 项全部通过。临时合成视频验证单输入双管道、内存预录、真实 FFmpeg 合并及标记偏移、分析、预览、精确和快速导出、合集、取消及重名保护。最小窗口和单房间设置保存测试通过。未连接真实直播、未采集训练数据、未训练模型。
+- 构建：沙箱 PyInstaller 排除了 Tk，构建脚本补充启动检查，改用完整本机环境运行 `powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build.ps1`。实测打包主窗口启动与正常退出，命令行版本 1.7.0。打包版 clips 对 6 秒合成片实际运行 MediaPipe，导出指定的两个区间为 2.543 秒音视频合集，原片哈希未变。
+- 本地包 `release\StreamPick-1.7.0-win64.zip` 共 326025094 字节，SHA-256 `b57d97984df62c132f0806f7ffb186ff25d4c105e5701f162f994793f49c8974`。校验 ZIP 内容与产物一致。确认旧程序未运行且原文件与保留的 1.4.6 版本一致后，将 GUI、CLI、README、LICENSE 更新至 `release\StreamPick\` 并校验哈希。未改动原配置、录播与日志。
+- 提交和发布：本地 1.7.0 变更，未推送、未打 tag 或发布线上 Release。后续可做多平台长录实测。
