@@ -63,7 +63,7 @@ def highlights(samples, duration, sensitivity="normal", gap=8, minimum=4, before
          if active >= minimum and strong >= min(1., minimum / 2)], duration)
 
 
-def _check(cancel):
+def check_cancelled(cancel):
     if cancel.is_set():
         raise InterruptedError("已取消，原片未修改")
 
@@ -113,7 +113,7 @@ def analyze(ffmpeg, path, media, cancel, report, detector_factory=DanceDetector)
                 "-map", "0:a:0", "-ac", "1", "-ar", str(DETECT_AUDIO_RATE),
                 "-af", "aresample=async=1:first_pts=0", "-f", "s16le", "pipe:1"], cancel))
         while True:
-            _check(cancel)
+            check_cancelled(cancel)
             frame = video.stdout.read(w * h * 3)
             if len(frame) != w * h * 3:
                 break
@@ -125,7 +125,7 @@ def analyze(ffmpeg, path, media, cancel, report, detector_factory=DanceDetector)
             samples.append((t, round(reading.score * 100), int(reading.loop_detected)))
             if len(samples) % fps == 0:
                 report(min(.99, t / media["duration"]), "正在分析舞蹈动作")
-        _check(cancel)
+        check_cancelled(cancel)
         if video.wait(timeout=10) or not samples:
             raise ValueError("解码失败，请检查源视频")
     return samples
@@ -139,8 +139,8 @@ def preview(ffmpeg, path, t, *, small=False):
     return subprocess.run(cmd, capture_output=True, timeout=15, creationflags=HIDDEN).stdout
 
 
-def _run(cmd, cancel, target, reserve, update):
-    _check(cancel)
+def run_export(cmd, cancel, target, reserve, update):
+    check_cancelled(cancel)
     check_space(target.parent, reserve)
     with tempfile.TemporaryFile() as err:
         with subprocess.Popen(
@@ -159,7 +159,7 @@ def _run(cmd, cancel, target, reserve, update):
             try:
                 while proc.poll() is None:
                     cancel.wait(.25)
-                    _check(cancel)
+                    check_cancelled(cancel)
                     check_space(target.parent, reserve)
             finally:
                 if proc.poll() is None:
@@ -171,7 +171,7 @@ def _run(cmd, cancel, target, reserve, update):
             raise RuntimeError("导出失败 " + err.read().decode("utf-8", "replace").strip())
 
 
-def _publish(temp, folder, stem, suffix):
+def publish_export(temp, folder, stem, suffix):
     for i in range(1, 10001):
         path = folder / (stem + ("" if i == 1 else f"_{i}") + suffix)
         try:
@@ -213,7 +213,7 @@ def export(ffmpeg, path, ranges, cancel, report, *, precise=True, combine=False,
                         "-threads", "4", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"]
             else:
                 cmd += ["-c", "copy", "-avoid_negative_ts", "make_zero"]
-            _run(cmd + [str(target)], cancel, target, reserve,
+            run_export(cmd + [str(target)], cancel, target, reserve,
                  lambda t: report(min(.99, (done + min(t, end-start))/total), f"正在导出 {i}/{len(ranges)}"))
             output = probe(ffmpeg, target)
             if (not output["video"] or media["audio"] != output["audio"] or
@@ -225,7 +225,7 @@ def export(ffmpeg, path, ranges, cancel, report, *, precise=True, combine=False,
             listing = Path(tmp) / "list.txt"
             listing.write_text("".join(f"file '{f.name}'\n" for f, _ in files), encoding="utf8")
             target = Path(tmp) / "all.mp4"
-            _run(base + ["-f", "concat", "-i", str(listing), "-c", "copy", "-movflags",
+            run_export(base + ["-f", "concat", "-i", str(listing), "-c", "copy", "-movflags",
                          "+faststart", str(target)], cancel, target, reserve,
                  lambda t: report(min(.99, (done + t*.1)/total), "正在合成舞蹈合集"))
             merged = probe(ffmpeg, target)
@@ -233,5 +233,5 @@ def export(ffmpeg, path, ranges, cancel, report, *, precise=True, combine=False,
                     abs(merged["duration"] - duration) > max(.5, len(files)*.1)):
                 raise ValueError("合集时长或音视频轨校验失败")
             files = [(target, f"{stem}-舞蹈合集")]
-        _check(cancel)
-        return [_publish(f, folder, name, ext) for f, name in files]
+        check_cancelled(cancel)
+        return [publish_export(f, folder, name, ext) for f, name in files]

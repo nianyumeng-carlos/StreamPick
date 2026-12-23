@@ -48,7 +48,8 @@ class Library:
             if cancel and cancel.is_set():
                 raise InterruptedError("已取消扫描")
             if (path.suffix.lower() not in VIDEO_TYPES or path.name.startswith(".")
-                    or EXPORT_FOLDER in path.parts or path.resolve() in skip or path.is_symlink()):
+                    or EXPORT_FOLDER in path.parts or path.resolve() in skip or path.is_symlink()
+                    or any(part.startswith(".streampick-") for part in path.parts)):
                 continue
             if path.is_file():
                 files.append(path)
@@ -78,6 +79,16 @@ class Library:
             return [dict(r) for r in db.execute("""SELECT path,stamp,size,room,name,duration,
                 favorite,feedback,(samples IS NOT NULL OR edits IS NOT NULL) AS marked
                 FROM recordings ORDER BY stamp DESC""")]
+
+    def timeline(self, path: Path, stamp: int, size: int):
+        """Read existing edits without indexing an import or changing stale entries."""
+        with self.connect() as db:
+            row = db.execute("""SELECT edits,samples,sensitivity FROM recordings
+                WHERE path=? AND stamp=? AND size=?""", (str(path.resolve()), stamp, size)).fetchone()
+        if not row:
+            return None, None, "normal"
+        return (json.loads(row["edits"]) if row["edits"] else None,
+                json.loads(row["samples"]) if row["samples"] else None, row["sensitivity"])
 
     def item(self, path: Path):
         with self.connect() as db:

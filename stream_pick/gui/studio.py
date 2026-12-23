@@ -13,11 +13,13 @@ from tkinter import filedialog, messagebox, ttk
 
 from PIL import Image, ImageOps, ImageTk
 
-from .. import clips
+from .. import clips, compilation
 from ..library import EXPORT_FOLDER
 from ..media import HIDDEN, available, clock_text, parse_clock, probe
 from ..naming import human_size
 from .artwork import glyph
+from .compilation import CompilationView
+from .studio_ui import bar, button, label, short_time
 from .theme import DARK, ui, font, mono
 from .widgets import open_path, reveal_path, truncate
 
@@ -26,28 +28,6 @@ INK = "#101114"
 PANEL = "#1c1d21"
 LILAC = "#aa9bff"
 MINT = "#57d5bf"
-
-
-def short_time(seconds):
-    text = clock_text(seconds)
-    return text[3:] if seconds < 3600 else text
-
-
-def bar(parent, **kw):
-    frame = tk.Frame(parent, bg=parent["background"])
-    frame.pack(fill="x", **kw)
-    return frame
-
-
-def label(parent, text="", color=None, size=10, bold=False, **kw):
-    return tk.Label(parent, text=text, bg=parent.cget("background"), fg=color or ui.TEXT,
-                    font=font(size, "bold" if bold else "normal"), anchor="w", **kw)
-
-
-def button(parent, text, command, side="left", style="Tab.TButton"):
-    btn = ttk.Button(parent, text=text, style=style, cursor="hand2", command=command)
-    btn.pack(side=side, padx=(0, 6))
-    return btn
 
 
 def table(parent, columns):
@@ -84,6 +64,7 @@ class Studio(tk.Frame):
         self.preview_busy = False
         self.preview_key = None
         self.item = None
+        self.collection = None
         self.rows = []
         self.ranges = []
         self.cursor = 0.
@@ -108,6 +89,8 @@ class Studio(tk.Frame):
             self.after_cancel(self.timer)
 
     def apply_theme(self):
+        if self.collection:
+            self.collection.apply_theme()
         style = ttk.Style(self)
         style.configure("History.Treeview", background=ui.CARD, foreground=ui.TEXT_SOFT,
                         fieldbackground=ui.CARD, rowheight=44, borderwidth=0, font=font(9))
@@ -138,13 +121,14 @@ class Studio(tk.Frame):
         button(tools, "打开录制目录", lambda: open_path(self.manager.record_root()), "right")
         self.tree = table(self.history, [("收藏", 52), ("视频 / 主播", 0),
                                         ("录制时间", max(140, int(self.winfo_fpixels("1.4i")))), ("大小", 98), ("时间轴", 78), ("反馈", 86)])
-        self.tree.configure(selectmode="browse")
+        self.tree.configure(selectmode="extended")
         self.tree.bind("<Double-1>", lambda _: self._selected(self._open))
         self.tree.bind("<Return>", lambda _: self._selected(self._open))
         self.tree.bind("<<TreeviewSelect>>", self._select_feedback)
         self.empty = label(self.tree.master, "暂无记录，点击「扫描录制目录」或打开本地视频", ui.MUTED)
         actions = bar(self.history, pady=(14, 0))
-        button(actions, "智能切片  →", lambda: self._selected(self._open), "right", "Primary.TButton")
+        self.combine = button(actions, "制作合集", self._compile, "right", "Primary.TButton")
+        self.single = button(actions, "智能切片", lambda: self._selected(self._open), "right", "Soft.TButton")
         button(actions, "播放", lambda: self._selected(lambda p: os.startfile(str(p))))
         button(actions, "定位", lambda: self._selected(reveal_path))
         button(actions, "收藏 / 取消", self._favorite)
@@ -197,6 +181,7 @@ class Studio(tk.Frame):
             tool(tools, name, lambda v=var: v.set(clock_text(self.cursor)))
         tool(tools, "从此处分开", self._split)
         tool(tools, "撤销", self._undo)
+        self.back_to_mix = ttk.Button(tools, text="返回合集", command=self._back, style="Tool.TButton")
         tool(tools, "打开切片目录", lambda: open_path(self.path.parent / EXPORT_FOLDER), "right")
         tool(tools, "导出全部", lambda: self._export(True), "right")
 
@@ -331,10 +316,11 @@ class Studio(tk.Frame):
             color = {ui.GREEN: MINT, ui.RED: DARK.RED, ui.BLUE: LILAC}.get(color, DARK.MUTED)
         self.note.configure(text=truncate(text, 108), fg=color or ui.MUTED)
 
-    def _run(self, title, work, callback):
+    def _run(self, title, work, callback, *, finished=None):
         if self.busy:
             return
         self.busy = True
+        self.finished = finished
         self.cancel.clear()
         self.abort.pack(side="right")
         self.progress.pack(side="right", padx=10)
@@ -380,6 +366,10 @@ class Studio(tk.Frame):
                         if len(self.previews) > 60:
                             self.previews.pop(next(iter(self.previews)))
                         self.tile_view = None
+                elif kind == "compilation_image":
+                    view, key, raw = data
+                    if view is self.collection:
+                        view.receive_image(key, raw)
                 elif kind == "progress":
                     self.progress.configure(value=data[0])
                     self._status(f"{data[1]}   {data[0]:.0%}", ui.BLUE)
@@ -388,6 +378,9 @@ class Studio(tk.Frame):
                     self.abort.pack_forget()
                     self.progress.pack_forget()
                     self.progress.configure(value=0)
+                    if self.finished:
+                        self.finished()
+                        self.finished = None
                     if kind == "error":
                         self._status(data, ui.RED)
                     else:
@@ -397,6 +390,9 @@ class Studio(tk.Frame):
             self._status(str(exc), ui.RED)
         finally:
             self.timer = self.after(90, self._poll)
+        if (self.collection and not self.busy and self.collection.winfo_viewable()
+                and self.app._current_page == "studio"):
+            self.collection.load_image()
         if (self.item and not self.busy and not self.tile_job and not self.preview_busy
                 and getattr(self.app, "_current_page", "studio") == "studio" and self.winfo_viewable()
                 and self.tile_view != self.listing.yview()):
@@ -428,13 +424,14 @@ class Studio(tk.Frame):
         self.tile_view = (start, end)
 
     def on_show(self):
-        if not self.item:
+        if not self.item and not self.collection:
             self.refresh()
 
     def on_hide(self):
         pass
 
     def refresh(self, scan=False):
+        selected_paths = {self.rows[int(i)]["path"] for i in self.tree.selection()}
         root = self.manager.record_root()
         def work(report):
             active = self.manager.active_paths()
@@ -444,8 +441,11 @@ class Studio(tk.Frame):
                      and Path(r["path"]).is_file()], available(root))
         def show(result):
             self.rows, self.free = result
+            self.tree.selection_remove(*self.tree.selection())
             self._filter()
-            self._status("双击录制进入智能切片。旧视频可通过扫描录制目录或打开本地视频添加。")
+            self.tree.selection_set([i for i in self.tree.get_children()
+                                     if self.rows[int(i)]["path"] in selected_paths])
+            self._status("选一条制作同日合集，或按 Ctrl / Shift 多选视频。双击单条进入智能切片。")
         self._run("正在读取本地视频记录…", work, show)
 
     def _filter(self, *_):
@@ -454,19 +454,19 @@ class Studio(tk.Frame):
         self.tree.delete(*self.tree.get_children())
         size = count = 0
         for idx, row in enumerate(self.rows):
-            date = datetime.fromtimestamp(row["stamp"]/1e9)
-            text = f'{row["name"]}  {Path(row["path"]).name}'.strip()
+            room, name, date = compilation.recording_info(row)
+            text = f'{name}  {Path(row["path"]).name}'.strip()
             filters = {"已有标记": row["marked"], "收藏": row["favorite"], "已反馈": row["feedback"],
                        "仅今天": date.date() == datetime.now().date()}
-            if not filters.get(self.filter.get(), True) or term not in f'{text} {row["room"]} {date:%Y-%m-%d}'.casefold():
+            if not filters.get(self.filter.get(), True) or term not in f'{text} {room} {date:%Y-%m-%d}'.casefold():
                 continue
             self.tree.insert("", "end", iid=str(idx), values=(
                 "★" if row["favorite"] else "", text, date.strftime("%Y-%m-%d %H:%M"),
                 human_size(row["size"]), "已标记" if row["marked"] else "待分析", row["feedback"]))
             size += row["size"]
             count += 1
-        if selected and self.tree.exists(selected[0]):
-            self.tree.selection_set(selected[0])
+        self.tree.selection_set([i for i in selected if self.tree.exists(i)])
+        self._select_feedback()
         if count:
             self.empty.place_forget()
         else:
@@ -476,8 +476,8 @@ class Studio(tk.Frame):
     def _selected(self, action):
         if self.busy:
             return
-        if not self.tree.selection():
-            self._status("请先选择一条录制")
+        if len(self.tree.selection()) != 1:
+            self._status("此操作需要单选一条录制")
             return
         try:
             action(Path(self.rows[int(self.tree.selection()[0])]["path"]))
@@ -486,7 +486,11 @@ class Studio(tk.Frame):
 
     def _select_feedback(self, *_):
         selected = self.tree.selection()
-        self.feedback.set((self.rows[int(selected[0])]["feedback"] if selected else "") or "未标记")
+        n = len(selected)
+        self.single.configure(state="normal" if n == 1 else "disabled")
+        self.combine.configure(text=f"合成选中 · {n}" if n > 1 else ("同日合集" if n else "制作合集"))
+        self.feedback.configure(state="readonly" if n == 1 else "disabled")
+        self.feedback.set((self.rows[int(selected[0])]["feedback"] if n == 1 else "") or "未标记")
 
     def _favorite(self):
         self._selected(lambda p: self._mark(favorite=not self.rows[int(self.tree.selection()[0])]["favorite"]))
@@ -499,13 +503,70 @@ class Studio(tk.Frame):
         self.library.change(self.rows[int(self.tree.selection()[0])], **changes)
         self._filter()
 
+    def _local_files(self):
+        return filedialog.askopenfilenames(parent=self, title="选择录播视频（可多选）",
+            filetypes=[("视频", "*.flv *.mkv *.mp4 *.ts *.mov *.webm *.m4v")])
+
     def _import(self):
         if self.busy:
             return
-        path = filedialog.askopenfilename(parent=self, title="选择本地录制",
-                                          filetypes=[("视频", "*.flv *.mkv *.mp4 *.ts *.mov *.webm *.m4v")])
-        if path:
-            self._open(Path(path))
+        paths = self._local_files()
+        if len(paths) == 1:
+            self._open(Path(paths[0]))
+        elif paths:
+            self.start_collection([{"path": p} for p in paths])
+
+    def _compile(self):
+        if self.busy:
+            return
+        rows = [self.rows[int(i)] for i in self.tree.selection()]
+        if not rows:
+            rows = [{"path": p} for p in self._local_files()]
+        elif len(rows) == 1:
+            rows = compilation.same_day(rows[0], self.rows)
+        if rows:
+            self.start_collection(rows)
+
+    def start_collection(self, rows):
+        if self.busy:
+            return
+        exe = self.manager.ffmpeg_path()
+        if not exe:
+            self._status("请先在设置中配置 FFmpeg", ui.RED)
+            return
+        view = self.collection
+        if view and self.item:
+            self._back()
+        existing = {s.path for s in view.sources} if view else set()
+        rows = [r for r in rows if Path(r["path"]).resolve() not in existing]
+        if not rows:
+            self._status("所选视频已在列表中")
+            return
+
+        def work(report):
+            return compilation.prepare(exe, rows, self.library, self.manager.active_paths,
+                                       self.cancel, report)
+
+        def show(sources):
+            if view:
+                view.append(sources)
+                return
+            self.history.pack_forget()
+            self.editor.pack_forget()
+            self.item = self.preview_key = self.frame = None
+            self._change_view()
+            self.collection = CompilationView(self, exe, sources)
+            self.collection.pack(fill="both", expand=True)
+
+        self._run("正在准备合集…", work, show)
+
+    def close_collection(self):
+        if self.busy or not self.collection:
+            return
+        self.collection.destroy()
+        self.collection = None
+        self.history.pack(fill="both", expand=True)
+        self.refresh()
 
     def _open(self, path):
         if self.busy:
@@ -530,6 +591,11 @@ class Studio(tk.Frame):
         self.duration = self.media["duration"]
         self.title.configure(text=truncate(self.path.name, 48))
         self.history.pack_forget()
+        if self.collection:
+            self.collection.pack_forget()
+            self.back_to_mix.pack(side="left", padx=(0, 6))
+        else:
+            self.back_to_mix.pack_forget()
         self.frame = None
         self.strip_cursor = None
         self.previews.clear()
@@ -559,6 +625,15 @@ class Studio(tk.Frame):
         self.tile_view = None
         self._change_view()
         self.editor.pack_forget()
+        if self.collection:
+            view = self.collection
+            view.pack(fill="both", expand=True)
+            for i, source in enumerate(view.sources):
+                if source.path == self.path:
+                    source.marks = list(self.ranges)
+                    view._render(i)
+                    break
+            return
         self.history.pack(fill="both", expand=True)
         self.refresh()
 

@@ -1,6 +1,6 @@
 # StreamPick 项目交接与长期会话记忆
 
-> 最后更新：2026-12-24 04:58（Asia/Shanghai）
+> 最后更新：2026-12-24 05:36（Asia/Shanghai）
 > 维护对象：后续接手本项目的任意 AI / Agent / 开发者
 > 项目目录：`D:\AISL\StreamPick`
 > GitHub：<https://github.com/nianyumeng-carlos/StreamPick>
@@ -14,10 +14,11 @@
 
 ## 1. 当前状态快照
 
-- 当前版本 **1.7.1**，分支 `main`，发布提交 `9b18001`，标签 `v1.7.1`，功能提交 `43df68c`。已合并 `fix/dance-zero-signal` 并推送。本机程序与 GitHub 发布包已同步。
+- 本地开发分支 `feature/daily-compilation`，基线 `main` 的 `fe8c412`。新增录播库「同日合集」和多文件合成，版本号暂沿用 1.7.1。用户要求**先不要上线**，未合并、推送、创建标签、打包或替换安装目录。等待用户体验演示后的反馈。
+- 已安装和公开版本为 **1.7.1**，发布提交 `9b18001`，标签 `v1.7.1`，功能提交 `43df68c`。本机两项可执行文件与之前发布的 1.7.1 哈希一致。
 - 最新正式发布 [v1.7.1](https://github.com/nianyumeng-carlos/StreamPick/releases/tag/v1.7.1) 于 2026-12-24 04:58（Asia/Shanghai）上线。已核验 GitHub 最新版，`isDraft=false`、`isPrerelease=false`、附件 `state=uploaded`，公开链接匿名请求返回 HTTP 206 和 ZIP 文件头。
 - [StreamPick-1.7.1-win64.zip](https://github.com/nianyumeng-carlos/StreamPick/releases/download/v1.7.1/StreamPick-1.7.1-win64.zip) 共 326,465,585 字节，远端与本地 SHA-256 均为 `e750a359946dfbee573e3e534e5e2712c7435636bf3a1dc1e35cf3cdf39961ee`。已验证历史视频裁切对照，后续可在相同构图下做直播开录实测。
-- 最终运行 `python -m unittest discover -s tests -v`，**144 项全部通过，无跳过**。另外核验了打包版主窗口、命令行分析与合集导出、压缩包 13 个文件的哈希。
+- 开发分支运行 `python -m unittest discover -s tests -v`，**154 项全部通过，无跳过**。本地示例素材生成了 29 秒界面操作演示和 18 秒合成样片，见 `D:\AISL\拾流合集演示\`。正式版 1.7.1 的基线为 144 项。
 - 配置：打包版为 `%APPDATA%\StreamPick\config.json`（格式版本 2）；日志在 `%APPDATA%\StreamPick\logs\stream-pick.log`
 - 2026-12-24 本机运行目录 `release\StreamPick\` 已更新为 **1.7.1**，与 `release\StreamPick-1.7.1\` 的 13 个程序及文档文件逐项校验一致。安装时未发现拾流进程。原用户配置、录播和日志保留。上一正式版的程序仍在 `release\StreamPick-1.7.0\`。
 - 项目迁移（2026-12-22 20:22）：主项目、图标概念目录和训练计划已从 `D:\AIJM\AITRA` 迁移到 `D:\AISL`；`D:\AISL\StreamPick\` 是当前项目目录。用户配置 `record_root` 已更新为 `D:\AISL\StreamPick\release\StreamPick\recordings`，原配置备份为 `%APPDATA%\StreamPick\config.before-move-20261222.json`。`D:\AIJM\AITRA` 只保留无关文件（`work`、pelican、考勤表），未迁移。
@@ -307,6 +308,11 @@ StreamPick/
 - CLI：`python cli_entry.py ...` 或打包 `stream-pick.exe`；全局 `--config` 必须在子命令前；子命令 `check/add/list/status/remove/run/version`；`check`、`add`、`list`、`status` 的 `--json` 输出 UTF-8（冻结版也强制控制台 UTF-8，避免中文管道乱码）。`add` 在写入后调用 `manager.add_room(..., start_worker=False)`，不会在添加时意外开始录制；`run` 是阻塞式监控，Ctrl+C 优雅停止。`add --mode always|dance` 选项；`--no-auto` 只监控不自动录；`--record-replay` 允许录制轮播。
 - `docs/screenshots/` 下的 workbench、workbench-dark、library、studio 和 preferences 为开发分支的原生窗口截图，使用模拟房间和本地合成视频。未使用用户录播或真实配置。Windows 截取移出屏幕的窗口可能得到纯白图片，需逐张检查。
 
+#### 5.8.1 多文件舞蹈合集（本地开发）
+
+- 录播库单选按房间号和开录当天匹配已入库视频，排除预录，Ctrl / Shift 多选时只采用选择的文件。默认录播文件名可恢复时间和旧文件的房间号，否则使用索引信息与文件修改时间。缺少房间号时不按相同昵称猜测。列表支持追加、移除、排序和进入智能切片修改后返回。返回录播库会关闭当前列表。
+- `compilation.py` 统一准备视频并导出，沿用 `clips.py` 的运行、取消和防覆盖逻辑。完整录播优先对比 H.264 / AAC 编码参数、头信息摘要和时间基再无损拼接。只取舞段或不兼容时，按首段尺寸等比补边、30 fps、H.264 逐段转换，音频统一 AAC 48 kHz 双声道，无音轨的视频在混合时补静音。AAC 编码延迟可能让边界时间戳重叠，拼接阶段允许封装器校正时间戳，最终验证时长和音视频轨。转码需临时空间。导出前及写入成片前检查文件状态和占用路径，成功才发布到新文件。不改断流合并或自动录制逻辑。
+
 ### 5.9 构建与发布流程
 
 ```powershell
@@ -583,3 +589,11 @@ gh release view v1.7.0 --repo nianyumeng-carlos/StreamPick --json url,isDraft,is
 - 发布前再次执行 `python -m unittest discover -s tests -v`，144 项全部通过，无跳过。执行 `git diff --check` 并比对压缩包内全部 13 个文件与构建产物，未发现配置、日志或录播。确认未运行拾流后，仅复制程序和文档至 `release\StreamPick\`，逐项校验哈希，并核对用户配置与同目录旧配置保持原样。未启动真实监控，未进行训练或采集。
 - 待核验 GitHub 发布包 `StreamPick-1.7.1-win64.zip`，326,465,585 字节，SHA-256 `e750a359946dfbee573e3e534e5e2712c7435636bf3a1dc1e35cf3cdf39961ee`。保留历史录播回放与直播实测的区别。
 - 04:58 已公开发布 [v1.7.1](https://github.com/nianyumeng-carlos/StreamPick/releases/tag/v1.7.1)。`git push --atomic` 推送主分支和标签，核对两者均为 `9b18001`。草稿上传后核对文件大小和 SHA-256，再公开为最新版。`gh release view v1.7.1 --json url,tagName,isDraft,isPrerelease,assets,publishedAt` 确认 `isDraft=false`、`isPrerelease=false`、附件 `state=uploaded`，大小及哈希与上方本地包一致。无标签查询也返回 v1.7.1。匿名请求公开 ZIP 前四字节，HTTP 206，签名 `50 4B 03 04`。发布后单独提交交接结果，标签不动。后续可用原构图实测直播开录。
+
+### 2026-12-24 05:36 录播库同日合集与多选合成演示
+
+- 用户希望把同一主播一天内间隔数十分钟的舞蹈录播拼成一个视频，内嵌软件，先演示、不要上线。以 `fe8c412` 为基线创建本地 `feature/daily-compilation`。按房间和日期分组，支持手选文件、调整顺序、移除聊天、预览和修改各自的舞段。完整录播或仅保留标记均可生成 MP4，支持取消、自动重名编号和定位成片。
+- 修改 `stream_pick/gui/app.py`、`gui/studio.py`、`gui/compilation.py`、`gui/studio_ui.py`、`compilation.py`、`clips.py`、`library.py`、`media.py`、`tests/test_compilation.py`、`tests/test_workbench.py`、`README.md` 与本交接文档。
+- `python -m unittest discover -s tests -v` 154 项全部通过，无跳过。覆盖 FLV 转 MP4、不同尺寸、静音、调整顺序、多舞段、重复路径、占用、文件变化、取消、重名、回到合集保留顺序和界面多选。`python -m compileall -q stream_pick tests` 与 `git diff --check` 通过。
+- 使用独立配置和合成示例，在原生窗口测试浅色、深色及 1060×680 小窗口。6 条示例录播跨两天、两个主播，选出同日 4 条，移除聊天后由 24 秒完整录播导出约 18.021 秒带音轨的三段合集。FFmpeg 完整解码通过，第 2、8、15 秒画面依次匹配原第 1、3、4 条素材。操作演示取自测试窗口的真实步骤截图，附操作标注与 3 倍速成片预览。文件在 `D:\AISL\拾流合集演示\`，未包含用户素材。
+- 未用真实长录播做整日压力测试。正式发布仍为 [v1.7.1](https://github.com/nianyumeng-carlos/StreamPick/releases/tag/v1.7.1)，上次核验 `isDraft=false`，ZIP `state=uploaded`。本次仅本地开发，未上线，未改已安装程序、配置、录播或发布资产。

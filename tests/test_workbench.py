@@ -118,3 +118,70 @@ class WorkbenchTests(unittest.TestCase):
             finally:
                 app.shutdown()
                 close_logging()
+
+    def test_daily_collection_keeps_order_and_returns_from_marking(self):
+        try:
+            root = tk.Tk()
+        except tk.TclError as exc:
+            raise unittest.SkipTest(str(exc)) from exc
+        root.withdraw()
+        self.addCleanup(root.destroy)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(StreamPickApp, "_create_tray"), \
+                patch.object(StreamPickApp, "_finalize_startup"), \
+                patch("stream_pick.gui.app.migrate_legacy_launch_entry"), \
+                patch("stream_pick.gui.studio.clips.preview", return_value=None):
+            app = StreamPickApp(root, Path(tmp) / "config.json")
+            page = app.studio
+            media = dict(video=True, audio=False, duration=30,
+                         streams=[dict(codec_type="video", codec_name="h264")])
+
+            def settle():
+                end = time.monotonic() + 5
+                root.update()
+                while page.busy and time.monotonic() < end:
+                    root.update()
+                    time.sleep(.01)
+                root.update()
+                self.assertFalse(page.busy, page.note["text"])
+
+            try:
+                paths = []
+                for i, room in enumerate(("7", "7", "8")):
+                    path = Path(tmp) / f"录制-{room}-20261223-{12+i}0000-001-示例.mp4"
+                    path.write_bytes(b"dummy")
+                    app.manager.library.record(path, room, "示例", 30, [], "normal")
+                    paths.append(path)
+                app.open_history()
+                settle()
+                with patch.object(app.manager, "ffmpeg_path", return_value=Path("ffmpeg")), \
+                        patch("stream_pick.compilation.probe", return_value=media), \
+                        patch("stream_pick.gui.studio.probe", return_value=media):
+                    page.tree.selection_set(next(i for i in page.tree.get_children()
+                                                if page.rows[int(i)]["room"] == "7"))
+                    settle()
+                    page.combine.invoke()
+                    settle()
+                    view = page.collection
+                    self.assertEqual([s.path for s in view.sources], paths[:2])
+                    view.down.invoke()
+                    view.edit.invoke()
+                    settle()
+                    page._save([(1, 8)])
+                    page.back_to_mix.invoke()
+                    settle()
+                    self.assertEqual([s.path for s in view.sources], paths[1::-1])
+                    self.assertEqual(view.sources[1].marks, [(1, 8)])
+                    view.mode.current(1)
+                    view.mode.event_generate("<<ComboboxSelected>>")
+                    settle()
+                    self.assertTrue(view.export_button.instate(["disabled"]))
+                    app.open_history()
+                    settle()
+                    page.tree.selection_set(page.tree.get_children())
+                    settle()
+                    page.combine.invoke()
+                    settle()
+                    self.assertEqual(len(page.collection.sources), 3)
+            finally:
+                app.shutdown()
+                close_logging()

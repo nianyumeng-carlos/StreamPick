@@ -491,6 +491,8 @@ class StreamPickApp:
     def open_history(self) -> None:
         if self.studio.item:
             self.studio._back()
+        elif self.studio.collection and self._current_page == "studio":
+            self.studio.close_collection()
         self.select_page("studio")
 
     def open_editor(self, path: Path | None = None) -> None:
@@ -501,6 +503,8 @@ class StreamPickApp:
         if path is None and studio.item:
             self.select_page("studio")
             return
+        if path is None and self._current_page == "studio" and studio.collection:
+            path = studio.collection.sources[studio.collection.index].path
         if path is None and self._current_page == "studio" and studio.tree.selection():
             studio._selected(studio._open)
             return

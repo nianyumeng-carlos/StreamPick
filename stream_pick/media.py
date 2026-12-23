@@ -23,15 +23,19 @@ def check_space(path: Path, reserve_mb: int, extra: int = 0) -> None:
         raise OSError(f"磁盘空间不足，需预留 {reserve_mb} MB，请检查 {path}")
 
 
-def probe(ffmpeg: Path, path: Path) -> dict:
+def probe(ffmpeg: Path, path: Path, *, detailed: bool = False) -> dict:
     """Return duration, streams and a conservative stream-copy compatibility key."""
     sibling = Path(ffmpeg).with_name("ffprobe.exe" if os.name == "nt" else "ffprobe")
     exe = str(sibling) if sibling.is_file() else shutil.which("ffprobe")
     if not exe:
         raise RuntimeError("需要 ffprobe，请将它和 ffmpeg 放在同一目录。")
-    cmd = [exe, "-v", "error", "-show_entries",
-           "format=duration:stream=codec_type,codec_name,width,height,sample_rate,channels,pix_fmt",
-           "-of", "json", str(path.resolve())]
+    fields = "format=duration:stream=codec_type,codec_name,width,height,sample_rate,channels,pix_fmt"
+    cmd = [exe, "-v", "error"]
+    if detailed:
+        fields += (",index,profile,level,time_base,r_frame_rate,channel_layout,"
+                   "sample_aspect_ratio,extradata_hash:stream_side_data=rotation")
+        cmd += ["-show_data_hash", "sha256"]
+    cmd += ["-show_entries", fields, "-of", "json", str(path.resolve())]
     res = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True,
                          timeout=40, creationflags=HIDDEN)
     if res.returncode:
