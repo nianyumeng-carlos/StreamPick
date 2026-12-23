@@ -1,6 +1,6 @@
 # StreamPick 项目交接与长期会话记忆
 
-> 最后更新：2026-12-24 02:56（Asia/Shanghai）
+> 最后更新：2026-12-24 02:57（Asia/Shanghai）
 > 维护对象：后续接手本项目的任意 AI / Agent / 开发者
 > 项目目录：`D:\AISL\StreamPick`
 > GitHub：<https://github.com/nianyumeng-carlos/StreamPick>
@@ -14,7 +14,7 @@
 
 ## 1. 当前状态快照
 
-- 当前分支 `fix/dance-zero-signal`，基于 `main` 的 `97d6373`。本机开发版 **1.7.1** 修复仅跳舞模式下膝盖出画导致的漏录。已生成独立测试包，未推送、打标签或替换运行目录。最近正式版本仍为 `v1.7.0`，发布提交 `c8c1c08`。
+- 当前分支 `fix/dance-zero-signal`，基于 `main` 的 `97d6373`。本机开发版 **1.7.1** 的功能提交 `43df68c` 修复仅跳舞模式下膝盖出画导致的漏录。已生成独立测试包，未推送、打标签或替换运行目录。最近正式版本仍为 `v1.7.0`，发布提交 `c8c1c08`。
 - 独立程序为 `release\StreamPick-1.7.1\StreamPick.exe`，压缩包为 `release\StreamPick-1.7.1-win64.zip`。尚未在问题发生时的原直播画面验证自动开录，待用户决定是否替换本机或发布。
 - 最新正式发布 [v1.7.0](https://github.com/nianyumeng-carlos/StreamPick/releases/tag/v1.7.0) 于 2026-12-23 21:27（Asia/Shanghai）上线。已核验 GitHub 最新版，`isDraft=false`、`isPrerelease=false`、附件 `state=uploaded`。
 - [StreamPick-1.7.0-win64.zip](https://github.com/nianyumeng-carlos/StreamPick/releases/download/v1.7.0/StreamPick-1.7.0-win64.zip) 为 326,458,731 字节，SHA-256 `33134e843d1d03af80c6b1ad46021909b08088e8b49ba457e2aa90ac3680f7af`，与本机一致。
@@ -577,3 +577,4 @@ gh release view v1.7.0 --repo nianyumeng-carlos/StreamPick --json url,isDraft,is
 - 用 FFmpeg 和现有 MediaPipe 只读回放，旧版和修复版共享相同帧与关键点，未写出媒体。低灵敏度、5 秒确认时，目标房间 5 个历史原片各取至多 90 秒，两版均有 2 个通过。对其中 2 段各在内存保留上方 85% 与 75% 画面，旧版 0/4，修复版 3/4（8.5、31、28.25 秒）。另 1 次腰髋有效时间较短，仍未通过。另一段已知舞蹈原画两版均于 30.75 秒通过，模拟保留上方 80%、70%、65% 时从 0/3 变为 3/3。三个空椅和吃饭回归片段未触发，分屏回归房间的 7 个历史片段各取至多 45 秒，标准灵敏度下也均未触发。这些是检测判定，不代表直播实际生成了录制文件。
 - 12 月 23 日执行 `powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build.ps1`，12 月 24 日按用户“继续执行”完成验证。`StreamPick-1.7.1-win64.zip` 大小 326,465,585 字节，SHA-256 `e750a359946dfbee573e3e534e5e2712c7435636bf3a1dc1e35cf3cdf39961ee`。压缩包 13 个文件与源目录逐个核验，无用户文件。临时空配置的 GUI 能响应并正常退出。CLI 版本 1.7.1，实际分析 6 秒合成片，合并导出 2.543 秒音视频，原片哈希不变。
 - 本机安装目录仍为 1.7.0，核对 13 个程序和文档文件哈希一致。保留配置、日志和录播。未推送本次改动，无新标签，当前正式发布 [v1.7.0](https://github.com/nianyumeng-carlos/StreamPick/releases/tag/v1.7.0) 上次核验 `isDraft=false`、资产 `state=uploaded`。后续待同构图直播实测和用户确认是否安装或发布。
+- 02:57 本机修复提交 `43df68c`，分支 `fix/dance-zero-signal`。随后单独补记提交号，未推送。
