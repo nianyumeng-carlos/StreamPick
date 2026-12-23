@@ -226,6 +226,7 @@ class DanceReading:
     pose_beat_sync: float = 0.0
     loop_detected: bool = False
     loop_period: float = 0.0
+    cropped_torso_score: float = 0.0
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -333,6 +334,100 @@ class DanceGate:
             self.since = float(now)
 
 
+class _CroppedTorso:
+    """膝盖在画面下缘之外时，用肩、髋与腰部实际画面变化交叉验证。"""
+
+    def __init__(self) -> None:
+        # 每帧只保留时间、髋中心、肩髋相对位移与腰部运动量。
+        self.samples: deque[tuple[float, ...]] = deque(maxlen=32)
+        self.last_crop = -math.inf
+
+    def clear(self) -> None:
+        self.samples.clear()
+        self.last_crop = -math.inf
+
+    def observe(
+        self,
+        now: float,
+        points: Mapping[int, Sequence[float]],
+        frame_delta: Any,
+        legs_visible: bool,
+    ) -> None:
+        if frame_delta is None or any(
+            points.get(i) is None for i in (11, 12, 23, 24, 25, 26)
+        ):
+            return
+        upper = [points[i] for i in (11, 12, 23, 24)]
+        if any(
+            len(p) < 3 or not (p[2] >= 0.55 and 0.02 < p[0] < 0.98 and 0 < p[1] <= 1.02)
+            for p in upper
+        ):
+            return
+        sx, sy = ((upper[0][i] + upper[1][i]) / 2 for i in (0, 1))
+        hx, hy = ((upper[2][i] + upper[3][i]) / 2 for i in (0, 1))
+        height = hy - sy
+        if height < 0.20 or hy < 0.62 or abs(sx - hx) > 0.20:
+            return
+        # 膝盖进出画面时保留同一人的连续轨迹。只有两膝均在下缘或
+        # 画外才能走裁切分支，绝不把外推的坐标当作腿部动作。
+        if not legs_visible:
+            if not all(len(points[i]) >= 2 and points[i][1] >= 0.98 for i in (25, 26)):
+                return
+        # 扣除全图亮度变化，避免灯光闪烁被当作腰部运动。
+        h, w = frame_delta.shape
+        region = frame_delta[
+            int((hy - 0.14) * h):int((hy + 0.07) * h),
+            max(0, int((hx - 0.13) * w)):int((hx + 0.13) * w),
+        ]
+        if not region.size:
+            return
+        energy = float(np.abs(region - np.median(frame_delta)).mean())
+        if self.samples:
+            t, x, y, *_ = self.samples[-1]
+            if now - t > 0.85 or math.hypot(hx - x, hy - y) > 0.22:
+                self.clear()
+        if not legs_visible:
+            self.last_crop = now
+        self.samples.append((now, hx, hy, hx - sx, height, energy))
+
+    @staticmethod
+    def _swing(values: Sequence[float]) -> float:
+        # 剔除孤立跳点。扣掉最长的一次正向和反向移动后，仍有足够
+        # 的往复位移才算摆动，避免把一次侧倾或单向移动计入。
+        ordered = sorted(values)
+        low, high = ordered[1], ordered[-2]
+        travel = run = forward = backward = 0.0
+        previous = min(high, max(low, values[0]))
+        for value in values[1:]:
+            current = min(high, max(low, value))
+            step = current - previous
+            run = step if run * step < 0 else run + step
+            forward = max(forward, run)
+            backward = max(backward, -run)
+            travel += abs(step)
+            previous = current
+        return min(high - low, max(0.0, travel - forward - backward))
+
+    def score(self, now: float) -> float:
+        while self.samples and now - self.samples[0][0] > 5:
+            self.samples.popleft()
+        if (
+            len(self.samples) < 11 or now - self.last_crop > 0.75
+            or self.samples[-1][0] - self.samples[0][0] < 2.75
+        ):
+            return 0.0
+        _, xs, ys, lean, height, energy = zip(*self.samples)
+        mid = len(energy) // 2
+        if min(np.median(energy[:mid]), np.median(energy[mid:])) < 0.018:
+            return 0.0
+        # 按检测图宽高比折算为画面宽度的比例。髋中心与肩髋相对位置
+        # 都要反复变化，整幅平移或只挥手无法单独满足要求。
+        aspect = DETECT_VIDEO_HEIGHT / DETECT_VIDEO_WIDTH
+        hips = math.hypot(self._swing(xs), aspect * self._swing(ys))
+        relative = math.hypot(self._swing(lean), aspect * self._swing(height))
+        return min(_ramp(hips, 0.014, 0.038), _ramp(relative, 0.010, 0.030))
+
+
 class DanceDetector:
     """融合音频节拍、姿态周期性和画面运动量计算跳舞分数。"""
 
@@ -346,7 +441,7 @@ class DanceDetector:
     MIN_ANKLE_DROP = 0.10
 
     # 关节权重：手腕和手臂动作占主导，头肩/髋部/腿部辅助。
-    # 直播间常是半身近景，因此不强制要求髋部或腿部可见。
+    # 常规路径要求可信的腿部几何。大腿裁切另由 _CroppedTorso 确认。
     JOINT_WEIGHTS = {
         0: 0.15,
         11: 0.25,
@@ -419,6 +514,8 @@ class DanceDetector:
         self._pose_legs_visible = False
         self._last_shoulder: tuple[float, float, float, float] | None = None
         self._last_frame_gray = None
+        self._frame_delta = None
+        self._cropped = _CroppedTorso()
         self._last_frame_time = 0.0
         self._last_audio_time = 0.0
         self._pose_speed = 0.0
@@ -488,6 +585,7 @@ class DanceDetector:
 
     def _clear_pose_motion_locked(self) -> None:
         """硬切后清空姿态运动证据，避免把换镜跳变算成舞蹈动作。"""
+        self._cropped.clear()
         self._last_pose = None
         self._last_pose_time = 0.0
         self._pose_legs_visible = False
@@ -622,12 +720,15 @@ class DanceDetector:
         small = gray[::4, ::4]
         loop_feature = self._loop_feature(rgb)
         with self._lock:
+            self._frame_delta = None
             previous = self._last_frame_gray
             if previous is not None and previous.shape == small.shape:
-                raw_diff = float(np.abs(small - previous).mean()) / 255.0
+                delta = (small - previous) / 255.0
+                raw_diff = float(np.abs(delta).mean())
                 if raw_diff >= CUT_FRAME_DIFF:
                     self._clear_pose_motion_locked()
                 else:
+                    self._frame_delta = delta
                     target = _ramp(raw_diff, 0.0025, 0.035)
                     self._motion_score = (
                         0.70 * self._motion_score + 0.30 * target
@@ -791,6 +892,8 @@ class DanceDetector:
                     now,
                 )
                 previous = None
+            if previous and now == self._last_frame_time:
+                self._cropped.observe(now, source, self._frame_delta, legs_visible)
             if previous and 0.03 <= gap <= self.POSE_MAX_GAP_SECONDS:
                 weighted_speed = 0.0
                 weight_sum = 0.0
@@ -869,6 +972,8 @@ class DanceDetector:
             self._pose_legs_visible = False
             self._last_shoulder = None
             self._last_frame_gray = None
+            self._frame_delta = None
+            self._cropped.clear()
             self._last_frame_time = 0.0
             self._last_audio_time = 0.0
             self._pose_speed = 0.0
@@ -1089,6 +1194,7 @@ class DanceDetector:
                 self._last_pose_time and now - self._last_pose_time <= 1.8 and self._last_pose
             )
             pose_score = 0.0
+            cropped = 0.0
             pose_speed = self._pose_speed
             pose_amplitude = 0.0
             pose_periodicity = 0.0
@@ -1146,7 +1252,15 @@ class DanceDetector:
                 if not motion_corroborated:
                     pose_score = 0.0
 
-            if pose_visible:
+                # 大腿裁切需要实时节拍与真实画面运动。肩髋重复摆动是
+                # 独立的周期证据，手臂短时停止不会让本分支立即归零。
+                if (
+                    not body_visible and not loop_detected
+                    and audio_present and audio_score_raw >= 0.18 and motion_score >= 0.20
+                ):
+                    cropped = self._cropped.score(now) * (0.55 + 0.45 * periodicity_gate)
+                    pose_score = max(pose_score, cropped)
+
                 visual_raw = pose_score
             else:
                 visual_raw = max(0.0, min(1.0, motion_score * 0.75))
@@ -1196,6 +1310,10 @@ class DanceDetector:
                     reason = "检测到持续舞蹈动作（音乐节拍不可用）"
                 else:
                     reason = "未检测到稳定的音乐节拍"
+            elif cropped > 0:
+                reason = "膝盖未入镜，依据髋部与躯干摆动检测"
+            elif pose_visible and not body_visible and visual_display < 0.18:
+                reason = "膝盖未识别，等待持续的髋部与躯干摆动"
             elif visual_display < 0.18:
                 reason = (
                     "未识别到完整人体动作"
@@ -1233,6 +1351,7 @@ class DanceDetector:
                 pose_body_amp=body_amp,
                 pose_leg_amp=leg_amp,
                 pose_body_visible=bool(pose_visible and body_visible),
+                cropped_torso_score=cropped,
                 pose_generic_sync=generic_sync,
                 pose_beat_sync=beat_sync,
                 loop_detected=loop_detected,

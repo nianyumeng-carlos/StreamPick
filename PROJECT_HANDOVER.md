@@ -1,6 +1,6 @@
 # StreamPick 项目交接与长期会话记忆
 
-> 最后更新：2026-12-23 21:29（Asia/Shanghai）
+> 最后更新：2026-12-24 02:56（Asia/Shanghai）
 > 维护对象：后续接手本项目的任意 AI / Agent / 开发者
 > 项目目录：`D:\AISL\StreamPick`
 > GitHub：<https://github.com/nianyumeng-carlos/StreamPick>
@@ -14,13 +14,13 @@
 
 ## 1. 当前状态快照
 
-- 当前版本：**1.7.0**（双栏工作台与智能切片）
-- 当前分支为 `main`，最新发布提交 `c8c1c08`，标签 `v1.7.0`。已合并 `ui/workbench-studio` 并推送，功能提交为 `0dab972` 与 `577776c`。
+- 当前分支 `fix/dance-zero-signal`，基于 `main` 的 `97d6373`。本机开发版 **1.7.1** 修复仅跳舞模式下膝盖出画导致的漏录。已生成独立测试包，未推送、打标签或替换运行目录。最近正式版本仍为 `v1.7.0`，发布提交 `c8c1c08`。
+- 独立程序为 `release\StreamPick-1.7.1\StreamPick.exe`，压缩包为 `release\StreamPick-1.7.1-win64.zip`。尚未在问题发生时的原直播画面验证自动开录，待用户决定是否替换本机或发布。
 - 最新正式发布 [v1.7.0](https://github.com/nianyumeng-carlos/StreamPick/releases/tag/v1.7.0) 于 2026-12-23 21:27（Asia/Shanghai）上线。已核验 GitHub 最新版，`isDraft=false`、`isPrerelease=false`、附件 `state=uploaded`。
 - [StreamPick-1.7.0-win64.zip](https://github.com/nianyumeng-carlos/StreamPick/releases/download/v1.7.0/StreamPick-1.7.0-win64.zip) 为 326,458,731 字节，SHA-256 `33134e843d1d03af80c6b1ad46021909b08088e8b49ba457e2aa90ac3680f7af`，与本机一致。
-- 测试：2026-12-23 发布前使用本机完整 Tk 和 FFmpeg 环境运行 `python -m unittest discover -s tests -v`，**137 项全部通过，无跳过**。
+- 最终运行 `python -m unittest discover -s tests -v`，**144 项全部通过，无跳过**。另外核验了打包版主窗口、命令行分析与合集导出、压缩包 13 个文件的哈希。
 - 配置：打包版为 `%APPDATA%\StreamPick\config.json`（格式版本 2）；日志在 `%APPDATA%\StreamPick\logs\stream-pick.log`
-- 用户正在使用的运行目录是 `release\StreamPick\`（运行中的 exe 可能锁定该目录），新的版本化构建在 `release\StreamPick-1.7.0\`
+- 用户运行目录为 `release\StreamPick\`，仍与 `release\StreamPick-1.7.0\` 的 13 个程序及文档文件哈希一致。独立测试版默认也会读取原有用户配置，切换前请正常退出旧版。
 - 安装状态（2026-12-23）：`release\StreamPick\` 已更新为 **1.7.0 双栏工作台版**，逐项校验 13 个程序和文档文件；`config.json`、`recordings\`、`logs\` 原样保留，安装时未发现 StreamPick 进程在运行，未找到桌面/开始菜单快捷方式需要更新。
 - 项目迁移（2026-12-22 20:22）：主项目、图标概念目录和训练计划已从 `D:\AIJM\AITRA` 迁移到 `D:\AISL`；`D:\AISL\StreamPick\` 是当前项目目录。用户配置 `record_root` 已更新为 `D:\AISL\StreamPick\release\StreamPick\recordings`，原配置备份为 `%APPDATA%\StreamPick\config.before-move-20261222.json`。`D:\AIJM\AITRA` 只保留无关文件（`work`、pelican、考勤表），未迁移。
 - 本地 1.7.0 已处理第 7 节列出的评审问题。用户明确目前没有训练计划，未进行训练或采集。
@@ -259,24 +259,25 @@ StreamPick/
 
 ### 5.6 仅跳舞模式（`dance.py`，重点）
 
-**数据流**：房间 `record_mode=dance` 时，worker 在开播后启动 `DanceWatcher`。Watcher 拉取该房间最低可用画质的检测流（不写正式文件），用两个 FFmpeg 进程分别读取：
+**数据流**：房间 `record_mode=dance` 时，worker 在开播后启动 `DanceWatcher`。从 1.7.0 起，Watcher 复用同一路最低可用画质直播输入。启用预录时可以先用 FFmpeg 将低码率包转为 MPEG-TS 留在内存中，再交给解码进程。解码进程分别输出以下两路数据。
 - 视频：`224x126`、4 fps、RGB24 管道；
 - 音频：16 kHz、单声道、s16le 管道。
 
 `DanceDetector` 融合音频、姿态和画面运动得到 0–1 分数；`DanceGate` 做滞回状态机；Watcher 约每 250ms 发布状态；manager 根据 `dancing` 状态决定自动开始/继续/停止正式录制。
 
-**检测参数/信号（截至 1.4.6）**：
+**检测参数和信号（含本机 1.7.1）**：
 
 - 灵敏度阈值（开始/停止）：`low 0.64/0.48`、`normal 0.54/0.38`、`high 0.44/0.30`；
 - 默认开始确认 5 秒，默认停舞尾窗 180 秒（设置可调 2–60 / 5–300 秒）；
 - 音频节拍：频谱通量自相关估算 60–200 BPM；`audio_ema` 低于 0.18 时没有有效节拍，不凭它单独触发；
 - 姿态：MediaPipe Pose（默认轻量模型 `model_complexity=0`），输入肩部、手臂、腕、髋、膝、踝等关键点，按肩宽/躯干归一化；计算关节速度、幅度、周期性、手臂/躯干/腿部幅度；支持不完整上半身，但 `body_visible` 需髋/腿（膝踝阈值、几何校验）；
+- 1.7.1 新增 `_CroppedTorso`。当肩、髋可信且双膝落在画面下边缘或更低时，保留同一人最近 5 秒的肩髋轨迹和腰区亮度差。剔除孤立跳点及单次侧倾，要求连续的髋部移动和肩髋相对摆动，窗口前后半段都要有局部运动。膝盖进出画面可延续轨迹，换人、硬切和重连会清空轨迹。画外膝盖不参与动作计算。需要原始节拍至少 0.18、画面运动至少 0.20，循环重播不通过。`cropped_torso_score` 仅补充当前缺少有效膝盖的 `pose_score`，不更改 `pose_body_visible` 或无节拍兜底。直播和本地重新分析共用此逻辑。
 - 防幻影姿态（1.4.2）：膝/踝可见性门槛（`LEG_MIN_VISIBILITY=0.5`）、髋—膝—踝纵向几何 `MIN_TORSO_DROP/MIN_KNEE_DROP/MIN_ANKLE_DROP`、目标点/尺度跳变清空短时姿态证据、姿态数据间隔过大清空；
 - 1.4.5 运动佐证：有视频帧数据时 `motion_corroborated` 要求 `motion_score >= 0.05`，否则姿态分归零；没有节拍时的“仅凭躯干/腿部动作”兜底分支要求 `motion_score >= 0.25` 且 `body_visible`、`pose_body_ema >= 0.28`；音频+视觉分支走正常乘积；
 - 画面运动：整帧/小图平均差异（`CUT_FRAME_DIFF=0.16` 硬切清空姿态运动证据）；
 - 循环重播：32×18 特征，滞后 5–120 秒、窗口 4 秒、每秒检查、帧差阈值 0.04、匹配比例 0.85、连续 2 次确认、确认后保持 20 秒；发现循环立即 `DanceGate.reset()`；播放/轮播检测约需 17–20 秒建立指纹；
 - 断流/陈旧：检测流断开时，如果正处于 `dancing`，最多保持 10–30 秒（按 min(max(10, stop_seconds),30)）后强制重置；manager 侧用 `DANCE_SNAPSHOT_STALE_SECONDS=10` 防止陈旧状态继续录制；
-- `DanceGate`：低于开始阈值持续 `start_seconds` 才进入 `dancing`；进入后只有连续低于停止阈值 `stop_seconds` 才回到 `watching`，中途恢复则清空 `below_since`，状态保持 `dancing`；因此 1.4.6 的 180 秒通过“同一状态机延长尾窗”实现，而非延迟`request_stop`；录制会话不中断，文件不拆分。
+- `DanceGate`：达到或超过开始阈值持续 `start_seconds` 才进入 `dancing`；进入后只有连续低于停止阈值 `stop_seconds` 才回到 `watching`，中途恢复则清空 `below_since`，状态保持 `dancing`；因此 1.4.6 的 180 秒通过“同一状态机延长尾窗”实现，而非延迟`request_stop`；录制会话不中断，文件不拆分。
 
 **MediaPipe 中文路径兼容**：Windows 用户名含中文时，MediaPipe 的 `pose_landmark_cpu.binarypb` 原生加载会报“路径不存在”；`mediapipe_env.prepare_mediapipe_import()` 在导入前用 `_winapi.CreateJunction` 把实际 MediaPipe 包目录连接到 `C:\Users\Public\StreamPick\mediapipe-runtime`（必要时 ProgramData），并把该根目录前置到 `sys.path`，清除已导入的旧媒体Pipe模块；`build_detection_command` 和检测线程使用该准备步骤。注意 PyInstaller 打包路径不同，仍按实测行为处理。
 
@@ -347,6 +348,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build.ps1
 ---
 
 ## 7. 已知限制与风险
+
+- 节拍很强、综合和动作均为 0 时，先区分循环重播、缺少可信腿部、无视频或姿态丢失。界面的动作百分比来自 `pose_score`，和原始画面运动量 `motion_score` 含义不同。旧版在检测到人但没有有效膝盖时会将身体动作系数置零。1.7.1 支持肩髋稳定入镜的大腿裁切。若髋部也出画、遮挡过久或频繁切镜，仍会漏录。保持原有开录确认时长和停舞尾窗。
 
 2026-12-23 对 1.4.6 的离线评审发现，已在本机 1.7.0 处理。以下保留原故障描述便于回归：
 
@@ -564,3 +567,13 @@ gh release view v1.7.0 --repo nianyumeng-carlos/StreamPick --json url,isDraft,is
 - 待上传与核验的发布包为 `StreamPick-1.7.0-win64.zip`，326,458,731 字节，SHA-256 `33134e843d1d03af80c6b1ad46021909b08088e8b49ba457e2aa90ac3680f7af`。
 - 21:27 已公开发布 [v1.7.0](https://github.com/nianyumeng-carlos/StreamPick/releases/tag/v1.7.0)。`main` 和标签原子推送成功，标签对应 `c8c1c08`。先上传草稿并比对大小及 SHA-256，再设为最新正式版。用 `gh release view v1.7.0 --json url,tagName,isDraft,isPrerelease,assets,publishedAt` 和无标签的最新版查询确认 `isDraft=false`、`isPrerelease=false`、附件 `state=uploaded`，摘要与上方构建结果一致。
 - 21:29 使用公开链接匿名请求 ZIP 前 4 字节。直连返回空响应，按 Windows 当前代理配置重试返回 HTTP 206，文件头为 `50 4B 03 04`。交接记录在发布后单独提交，标签与二进制文件保持不变。后续可验证真实直播长录。
+
+### 2026-12-24 02:56 仅跳舞模式在膝盖出画时漏录，完成独立测试版
+
+- 用户反馈发布后出现有人跳舞、节拍 100% 但综合与动作 0%、一直未开录。用户补充是单人、画面到大腿，并要求继续处理。上次上线指令对应 1.7.0，本次未收到新版本上线或覆盖安装的明确指令。
+- 排查 12 月 23 日该时段的本机日志，目标房间无循环重播拦截记录。随后用只读检测在该房间复现近似读数，节拍 99%、画面运动 96%，动作和综合仍为 0%。肩髋清晰，膝盖估算位置在下边界外。核对旧代码发现有效腿部要求在 1.7.0 前就已存在。后续现场构图或信号变化，未实测这次漏录原片的修复结果。未保存直播内容，未采集训练数据或训练模型。
+- 修改 `stream_pick/dance.py`、`tests/test_dance.py`、`stream_pick/__init__.py`、`README.md`、`PROJECT_HANDOVER.md`。补充肩髋重复摆动和腰部像素运动判断、用户提示及 7 项测试，含模拟房间的开录集成验证。原有阈值、5 秒默认确认、180 秒默认收尾、用户自定义收尾和同文件续录逻辑不变。
+- `python -m unittest discover -s tests -v` 144 项全通过，无跳过。`python -m compileall -q stream_pick tests` 与 `git diff --check` 通过。合成的无声、挥手、单次侧倾、平移、闪光、坐姿、腰部静止和低可信髋部没有通过开录判定。覆盖硬切、切人、断流、循环重播。
+- 用 FFmpeg 和现有 MediaPipe 只读回放，旧版和修复版共享相同帧与关键点，未写出媒体。低灵敏度、5 秒确认时，目标房间 5 个历史原片各取至多 90 秒，两版均有 2 个通过。对其中 2 段各在内存保留上方 85% 与 75% 画面，旧版 0/4，修复版 3/4（8.5、31、28.25 秒）。另 1 次腰髋有效时间较短，仍未通过。另一段已知舞蹈原画两版均于 30.75 秒通过，模拟保留上方 80%、70%、65% 时从 0/3 变为 3/3。三个空椅和吃饭回归片段未触发，分屏回归房间的 7 个历史片段各取至多 45 秒，标准灵敏度下也均未触发。这些是检测判定，不代表直播实际生成了录制文件。
+- 12 月 23 日执行 `powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build.ps1`，12 月 24 日按用户“继续执行”完成验证。`StreamPick-1.7.1-win64.zip` 大小 326,465,585 字节，SHA-256 `e750a359946dfbee573e3e534e5e2712c7435636bf3a1dc1e35cf3cdf39961ee`。压缩包 13 个文件与源目录逐个核验，无用户文件。临时空配置的 GUI 能响应并正常退出。CLI 版本 1.7.1，实际分析 6 秒合成片，合并导出 2.543 秒音视频，原片哈希不变。
+- 本机安装目录仍为 1.7.0，核对 13 个程序和文档文件哈希一致。保留配置、日志和录播。未推送本次改动，无新标签，当前正式发布 [v1.7.0](https://github.com/nianyumeng-carlos/StreamPick/releases/tag/v1.7.0) 上次核验 `isDraft=false`、资产 `state=uploaded`。后续待同构图直播实测和用户确认是否安装或发布。

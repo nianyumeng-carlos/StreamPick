@@ -16,6 +16,7 @@ from stream_pick.dance import (
     DANCE_THRESHOLDS,
     DanceDetector,
     DanceGate,
+    DanceWatcher,
     pick_dance_quality,
 )
 from stream_pick.huya import parse_room_html
@@ -419,6 +420,133 @@ class DetectorTests(unittest.TestCase):
         self.assertGreater(reading.score, 0.5)
         self.assertIn("音乐节拍不可用", reading.reason)
         detector.close()
+
+
+@unittest.skipUnless(np is not None, "需要 numpy 才能运行跳舞检测测试")
+class CroppedTorsoTests(unittest.TestCase):
+    """用合成画面和姿态覆盖膝盖出画的构图。"""
+
+    def run_sequence(self, mode="dance", frames=38, watcher=None):
+        detector = DanceDetector(enable_pose=False)
+        self.addCleanup(detector.close)
+        gate = watcher._gate if watcher else DanceGate("low", 5, 300)
+        audio = _beat_audio_bytes()
+        for i in range(frames):
+            t = 1 + i / 4
+            phase = i * math.pi / 2
+            points = _upper_body(phase, animate=True, with_hips=True)
+            dx = 0.052 * math.sin(phase)
+            if mode == "moderate":
+                dx = 0.018 * math.sin(phase + 0.12 * math.cos(i))
+            elif mode == "hands":
+                dx = 0.0
+            elif mode == "drift":
+                dx = 0.0025 * i
+            elif mode == "lean":
+                dx = 0.08 * math.sin(i * math.pi / (frames - 1))
+            for k in (11, 12):
+                x, _, _ = points[k]
+                points[k] = (x + (dx if mode == "pan" else 0), 0.39, 0.99)
+            for k in (23, 24):
+                x = 0.43 if k == 23 else 0.57
+                points[k] = (x + dx, 0.89, 0.3 if mode == "hidden" else 0.86)
+            for k in (25, 26, 27, 28):
+                points[k] = (0.50, 0.92 if mode == "seated" else 1.26, 0.21)
+            if mode == "transition" and i < 10:
+                points[25] = (0.43 + dx, 0.97, 0.95)
+                points[26] = (0.57 + dx, 0.97, 0.95)
+            frame = np.zeros((126, 224, 3), dtype=np.uint8)
+            # 分别模拟上半身动作与腰部的真实画面变化。
+            left = 58 + int(36 * math.cos(phase))
+            frame[24:74, left:left + 35] = 180
+            center = 112 + int(224 * dx)
+            if mode != "still_waist":
+                frame[89:125, center - 15:center + 15] = 210
+            if mode == "flash":
+                frame[:] = 130 if i % 2 else 110
+            if mode != "silent" and i % 4 == 0:
+                detector.ingest_audio(audio, t)
+            detector.ingest_frame(frame, t)
+            detector.ingest_pose(points, t)
+            if watcher is not None:
+                reading = watcher._make_gate_reading(detector, t, True)
+                watcher._publish(reading, True)
+            else:
+                reading = detector.reading(t)
+                gate.update(reading.score, t)
+        return detector, reading, gate, t
+
+    def test_thigh_crop_confirms_with_conservative_settings(self):
+        _, result, gate, _ = self.run_sequence()
+        self.assertFalse(result.pose_body_visible)
+        self.assertGreater(result.cropped_torso_score, 0.7)
+        self.assertGreater(result.pose_score, 0.7)
+        self.assertGreater(result.score, 0.64)
+        self.assertIn("躯干", result.reason)
+        self.assertTrue(gate.dancing)
+
+    def test_knees_leaving_frame_preserves_the_same_dancers_motion(self):
+        _, before, _, _ = self.run_sequence("transition", frames=10)
+        self.assertTrue(before.pose_body_visible)
+        self.assertEqual(before.cropped_torso_score, 0.0)
+        _, after, _, _ = self.run_sequence("transition", frames=16)
+        self.assertFalse(after.pose_body_visible)
+        self.assertGreater(after.cropped_torso_score, 0.7)
+
+    def test_moderate_repeated_sway_and_target_change(self):
+        detector, reading, gate, t = self.run_sequence("moderate")
+        self.assertTrue(gate.dancing)
+        self.assertGreater(reading.cropped_torso_score, 0.65)
+        # 模拟 PK 分屏里跟踪对象跳到另一侧，旧的摆动证据必须失效。
+        points = _upper_body(0, animate=False)
+        points[11], points[12] = (0.1, 0.39, 1.0), (0.3, 0.39, 1.0)
+        detector.ingest_pose(points, t + 0.25)
+        self.assertFalse(detector._cropped.samples)
+        self.assertEqual(detector.reading(t + 0.25).cropped_torso_score, 0.0)
+
+    def test_crop_detection_starts_a_recording_session(self):
+        info = parse_room_html(
+            (FIXTURES / "huya_660000_live.html").read_text(encoding="utf-8-sig"),
+            input_ref="660000",
+        )
+        harness = DanceHarness(info)
+        self.addCleanup(harness.close)
+        self.assertTrue(wait_until(lambda: harness.watchers))
+        harness.manager.update_room("660000", detection={
+            "dance_sensitivity": "low", "dance_start_seconds": 5, "dance_stop_seconds": 300,
+        })
+        fake = harness.watchers[0]
+        watcher = DanceWatcher(harness.manager, "660000", info, lambda data: fake.publish(**data))
+        _, result, gate, _ = self.run_sequence(watcher=watcher)
+        self.assertEqual((gate.start_threshold, gate.stop_seconds), (0.64, 300))
+        self.assertTrue(result.dancing)
+        self.assertTrue(wait_until(lambda: harness.room()["is_recording"]))
+        self.assertEqual(len(harness.sessions), 1)
+
+    def test_cropped_gate_rejects_insufficient_evidence(self):
+        for mode in ("hands", "hidden", "seated", "still_waist", "flash", "pan", "drift", "lean", "silent"):
+            with self.subTest(mode=mode):
+                _, result, gate, _ = self.run_sequence(mode, frames=20)
+                self.assertEqual(result.cropped_torso_score, 0.0)
+                self.assertLess(result.score, 0.20)
+                self.assertIsNone(gate.above_since)
+
+    def test_crop_stale_cut_and_reconnect_discard_motion(self):
+        detector, _, _, t = self.run_sequence(frames=20)
+        self.assertGreater(detector.reading(t).cropped_torso_score, 0.7)
+        self.assertEqual(detector.reading(t + 1).cropped_torso_score, 0.0)
+        detector.ingest_frame(np.full((126, 224, 3), 255, dtype=np.uint8), t + 1.25)
+        self.assertFalse(detector._cropped.samples)
+        detector, _, _, _ = self.run_sequence(frames=20)
+        detector.reset_buffers()
+        self.assertFalse(detector._cropped.samples)
+
+    def test_crop_cannot_override_loop_suppression(self):
+        detector, _, _, t = self.run_sequence(frames=20)
+        detector._loop_detected = True
+        result = detector.reading(t)
+        self.assertEqual(result.score, 0.0)
+        self.assertEqual(result.cropped_torso_score, 0.0)
 
 
 @unittest.skipUnless(np is not None, "需要 numpy 才能运行跳舞检测测试")
