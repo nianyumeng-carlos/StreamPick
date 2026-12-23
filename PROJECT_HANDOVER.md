@@ -1,6 +1,6 @@
 # StreamPick 项目交接与长期会话记忆
 
-> 最后更新：2026-12-23 21:09（Asia/Shanghai）
+> 最后更新：2026-12-23 21:29（Asia/Shanghai）
 > 维护对象：后续接手本项目的任意 AI / Agent / 开发者
 > 项目目录：`D:\AISL\StreamPick`
 > GitHub：<https://github.com/nianyumeng-carlos/StreamPick>
@@ -15,9 +15,9 @@
 ## 1. 当前状态快照
 
 - 当前版本：**1.7.0**（双栏工作台与智能切片）
-- 当前分支为 `main`。用户已明确要求上线，已快进合并 `ui/workbench-studio` 至 `11dba1e`。功能提交为 `0dab972` 与 `577776c`。
-- 上次核验的线上发布：**v1.4.6**，GitHub Release：<https://github.com/nianyumeng-carlos/StreamPick/releases/tag/v1.4.6>
-- 上次线上发布包：`StreamPick-1.4.6-win64.zip`，325,864,618 字节，SHA-256 `4ead4b287709ffa52defb0ac7bdad6d60229a32b3c9e4a2480af84139e606691`
+- 当前分支为 `main`，最新发布提交 `c8c1c08`，标签 `v1.7.0`。已合并 `ui/workbench-studio` 并推送，功能提交为 `0dab972` 与 `577776c`。
+- 最新正式发布 [v1.7.0](https://github.com/nianyumeng-carlos/StreamPick/releases/tag/v1.7.0) 于 2026-12-23 21:27（Asia/Shanghai）上线。已核验 GitHub 最新版，`isDraft=false`、`isPrerelease=false`、附件 `state=uploaded`。
+- [StreamPick-1.7.0-win64.zip](https://github.com/nianyumeng-carlos/StreamPick/releases/download/v1.7.0/StreamPick-1.7.0-win64.zip) 为 326,458,731 字节，SHA-256 `33134e843d1d03af80c6b1ad46021909b08088e8b49ba457e2aa90ac3680f7af`，与本机一致。
 - 测试：2026-12-23 发布前使用本机完整 Tk 和 FFmpeg 环境运行 `python -m unittest discover -s tests -v`，**137 项全部通过，无跳过**。
 - 配置：打包版为 `%APPDATA%\StreamPick\config.json`（格式版本 2）；日志在 `%APPDATA%\StreamPick\logs\stream-pick.log`
 - 用户正在使用的运行目录是 `release\StreamPick\`（运行中的 exe 可能锁定该目录），新的版本化构建在 `release\StreamPick-1.7.0\`
@@ -105,7 +105,7 @@
 | 1.4.4 | `baa72f2` | 2026-12-22 | 同一会话断流碎片用 FFmpeg concat 无损合并；定时/大小上限和标题变化仍保持分段 |
 | 1.4.5 | `b332e21` | 2026-12-22 | 仅跳舞增加画面运动佐证，消除空椅/吃饭等静态幻影姿态误触发 |
 | 1.4.6 | `3073df0` | 2026-12-22 | 停舞后继续录制默认 180 秒；期间恢复跳舞继续同一文件；旧配置 25 秒默认值自动迁移为 180 秒 |
-| 1.7.0 | `0dab972`、`577776c` | 2026-12-23 | 双栏工作台、深浅主题、录播库、智能切片、预录、房间参数、磁盘保护和重连修复 |
+| 1.7.0 | `c8c1c08` | 2026-12-23 | 双栏工作台、深浅主题、录播库、智能切片、预录、房间参数、磁盘保护和重连修复 |
 
 GitHub 仓库：<https://github.com/nianyumeng-carlos/StreamPick>（前身名为 `HuyaRecorder`，已公开，MIT）。
 
@@ -324,12 +324,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build.ps1
   1. 确认 `stream_pick/__init__.py` 的版本号，更新 README 包名、测试数和变更记录；
   2. `python -m unittest discover -s tests` 全部通过；
   3. 构建 zip，校验大小/SHA-256、`stream-pick.exe version` 输出新版本；
-  4. `git add` / `commit` / 创建 tag `vX.Y.Z` / push（本机 GitHub 需要代理）：
-     ```powershell
-     $env:HTTP_PROXY='http://127.0.0.1:7890'; $env:HTTPS_PROXY='http://127.0.0.1:7890'
-     git -c http.proxy=http://127.0.0.1:7890 -c http.sslBackend=openssl push origin main
-     git -c http.proxy=http://127.0.0.1:7890 -c http.sslBackend=openssl push origin vX.Y.Z
-     ```
+  4. 提交发布文件，创建 `vX.Y.Z` 标签，核对远端分支和标签无冲突，再用 `git push --atomic origin main refs/tags/vX.Y.Z` 推送。先测试当前系统网络，避免固定使用历史代理端口。
   5. `gh release create`（或 draft + upload），用 `gh release view ... --json url,isDraft,assets` 确认资产已上传且 `isDraft=false`。网络不稳时上传可能 15 分钟超时；可重试或先发本地 zip。可用 `gh` 路径 `C:\Program Files\GitHub CLI\gh.exe`。**只创建 tag 或草稿不算发布完成，要验证资产 size/state 和下载 URL。**
 - 若运行目录被占用，保留进程和录播，使用版本化构建目录。用户未同意前不要停止运行中的程序。
 - 本机 Python 3.10.11；`pyinstaller` 6.x；环境里曾通过 pip 安装 yt-dlp 2026.10.21、streamlink 8.6.3、mediapipe 0.10.21、numpy 1.26.4、cv2 4.11.0.86 等（以实际 `pip list` 为准）。
@@ -364,7 +359,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build.ps1
 - **仅跳舞检测不是模型**：规则 + MediaPipe Pose（轻量）容易受遮挡、镜头切换、分屏、低画质、多人或大幅手势影响；纯近景舞蹈、PK 小画面跳舞可能漏判/误判。当前 1.4.5/1.4.6 已通过大量离线回放与参数门控降低误报，但不应宣称 100%。
 - **延迟与资源**：开始确认 5 秒 + 检测流初始化 2–5 秒，舞蹈开头可能被切掉；检测流 + 正式录制同时运行都要网络和少量 CPU。停舞后继续 180 秒会额外占用约 3 分钟录制文件空间（按用户当前设置为准）。
 - **循环检测延迟**：需要约 17–20 秒建立重复指纹；高变化伪装轮播或极短循环可能漏判；`DANCE_DISCONNECT_GRACE` 与 `DANCE_SNAPSHOT_STALE_SECONDS` 是安全阀，会早于 180 秒结束已断开检测流的录制。
-- **网络/代理**：本机 GitHub 需代理才能稳定 push/gh；直接下载/上传可能很慢或超时。`http://127.0.0.1:7892` 曾不可用，`7890` 可用（以当时环境为准）。
+- **网络/代理**　发布 1.7.0 时旧的 7890 端口已停用。当前系统网络下 Git 和 gh 均成功，Git 使用 OpenSSL。下次以实际网络为准。
 - **GUI 验证**：远程/锁屏桌面下 `ImageGrab` 可能只能截到壁纸；Tk 截图不是核心测试，真实功能用程序化检查/单元测试/真实 CLI 录制验证。
 - **录制/合并边界**：1.4.4 合并仅适用于同一会话内 `end/stalled` 的连续碎片，且标题/画质一致；跨会话（手动停止、舞停）不会合并。合并依赖 FFmpeg concat + stream copy，异常/参数不一致时保留原文件（保守策略）。
 - **数据路径**：用户发布目录可能正在使用；当前本地构建产物在 `release\StreamPick-1.4.6`，用户运行的可能是旧版 `release\StreamPick`；不要在未确认时覆盖或删除。
@@ -387,9 +382,8 @@ python -m stream_pick.gui      # 或运行打包 exe
 # 构建
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build.ps1
 
-# 校验发布资产（gh 在代理下）
-$env:HTTP_PROXY='http://127.0.0.1:7890'; $env:HTTPS_PROXY='http://127.0.0.1:7890'
-& 'C:\Program Files\GitHub CLI\gh.exe' release view v1.4.6 --repo nianyumeng-carlos/StreamPick --json url,isDraft,assets
+# 校验正式版和 ZIP 资产
+gh release view v1.7.0 --repo nianyumeng-carlos/StreamPick --json url,isDraft,isPrerelease,assets
 ```
 
 - 检查真实配置迁移（不要修改原文件）：读取 `%APPDATA%\StreamPick\config.json` 的副本并用 `load_config` 验证；当前用户配置实测为 8 个直播间，旧 version 1 stop=25 加载后 effective=180。
@@ -568,3 +562,5 @@ $env:HTTP_PROXY='http://127.0.0.1:7890'; $env:HTTPS_PROXY='http://127.0.0.1:7890
 - 更新 README、AGENTS.md 和交接记录，发布包沿用现有构建脚本，未改应用逻辑。备份并核验旧的本地同版本 ZIP 与程序目录。使用 `python -m unittest discover -s tests -v` 复跑 137 项全部通过。运行 `powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build.ps1`，核对 ZIP 内 13 个文件与构建产物逐一相符，无用户配置、日志、索引或录播。
 - 本机用临时空配置测试打包版，GUI 正常打开、响应、退出，无错误日志。CLI 版本 1.7.0，实际分析 6 秒合成视频并把两段导出为 2.543 秒音视频合集，原片哈希不变。确认没有正在运行的拾流实例后，只更新运行目录中的程序、文档并逐个验证哈希，未修改用户配置和录播。未进行模型训练、数据采集或真实直播长录。
 - 待上传与核验的发布包为 `StreamPick-1.7.0-win64.zip`，326,458,731 字节，SHA-256 `33134e843d1d03af80c6b1ad46021909b08088e8b49ba457e2aa90ac3680f7af`。
+- 21:27 已公开发布 [v1.7.0](https://github.com/nianyumeng-carlos/StreamPick/releases/tag/v1.7.0)。`main` 和标签原子推送成功，标签对应 `c8c1c08`。先上传草稿并比对大小及 SHA-256，再设为最新正式版。用 `gh release view v1.7.0 --json url,tagName,isDraft,isPrerelease,assets,publishedAt` 和无标签的最新版查询确认 `isDraft=false`、`isPrerelease=false`、附件 `state=uploaded`，摘要与上方构建结果一致。
+- 21:29 使用公开链接匿名请求 ZIP 前 4 字节。直连返回空响应，按 Windows 当前代理配置重试返回 HTTP 206，文件头为 `50 4B 03 04`。交接记录在发布后单独提交，标签与二进制文件保持不变。后续可验证真实直播长录。
