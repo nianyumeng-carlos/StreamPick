@@ -1,6 +1,6 @@
 # StreamPick 项目交接与长期会话记忆
 
-> 最后更新：2026-12-24 02:57（Asia/Shanghai）
+> 最后更新：2026-12-24 04:56（Asia/Shanghai）
 > 维护对象：后续接手本项目的任意 AI / Agent / 开发者
 > 项目目录：`D:\AISL\StreamPick`
 > GitHub：<https://github.com/nianyumeng-carlos/StreamPick>
@@ -14,14 +14,13 @@
 
 ## 1. 当前状态快照
 
-- 当前分支 `fix/dance-zero-signal`，基于 `main` 的 `97d6373`。本机开发版 **1.7.1** 的功能提交 `43df68c` 修复仅跳舞模式下膝盖出画导致的漏录。已生成独立测试包，未推送、打标签或替换运行目录。最近正式版本仍为 `v1.7.0`，发布提交 `c8c1c08`。
-- 独立程序为 `release\StreamPick-1.7.1\StreamPick.exe`，压缩包为 `release\StreamPick-1.7.1-win64.zip`。尚未在问题发生时的原直播画面验证自动开录，待用户决定是否替换本机或发布。
+- 当前版本 **1.7.1**，分支 `main`。本机已安装修复版，功能提交 `43df68c`。从 `fix/dance-zero-signal` 快进合并到 `10d09c7`，正在进行 GitHub 发布。
+- 新包 `release\StreamPick-1.7.1-win64.zip` 共 326,465,585 字节，SHA-256 `e750a359946dfbee573e3e534e5e2712c7435636bf3a1dc1e35cf3cdf39961ee`。已验证历史视频裁切对照，后续可在相同构图下做直播开录实测。
 - 最新正式发布 [v1.7.0](https://github.com/nianyumeng-carlos/StreamPick/releases/tag/v1.7.0) 于 2026-12-23 21:27（Asia/Shanghai）上线。已核验 GitHub 最新版，`isDraft=false`、`isPrerelease=false`、附件 `state=uploaded`。
 - [StreamPick-1.7.0-win64.zip](https://github.com/nianyumeng-carlos/StreamPick/releases/download/v1.7.0/StreamPick-1.7.0-win64.zip) 为 326,458,731 字节，SHA-256 `33134e843d1d03af80c6b1ad46021909b08088e8b49ba457e2aa90ac3680f7af`，与本机一致。
 - 最终运行 `python -m unittest discover -s tests -v`，**144 项全部通过，无跳过**。另外核验了打包版主窗口、命令行分析与合集导出、压缩包 13 个文件的哈希。
 - 配置：打包版为 `%APPDATA%\StreamPick\config.json`（格式版本 2）；日志在 `%APPDATA%\StreamPick\logs\stream-pick.log`
-- 用户运行目录为 `release\StreamPick\`，仍与 `release\StreamPick-1.7.0\` 的 13 个程序及文档文件哈希一致。独立测试版默认也会读取原有用户配置，切换前请正常退出旧版。
-- 安装状态（2026-12-23）：`release\StreamPick\` 已更新为 **1.7.0 双栏工作台版**，逐项校验 13 个程序和文档文件；`config.json`、`recordings\`、`logs\` 原样保留，安装时未发现 StreamPick 进程在运行，未找到桌面/开始菜单快捷方式需要更新。
+- 2026-12-24 本机运行目录 `release\StreamPick\` 已更新为 **1.7.1**，与 `release\StreamPick-1.7.1\` 的 13 个程序及文档文件逐项校验一致。安装时未发现拾流进程。原用户配置、录播和日志保留。上一正式版的程序仍在 `release\StreamPick-1.7.0\`。
 - 项目迁移（2026-12-22 20:22）：主项目、图标概念目录和训练计划已从 `D:\AIJM\AITRA` 迁移到 `D:\AISL`；`D:\AISL\StreamPick\` 是当前项目目录。用户配置 `record_root` 已更新为 `D:\AISL\StreamPick\release\StreamPick\recordings`，原配置备份为 `%APPDATA%\StreamPick\config.before-move-20261222.json`。`D:\AIJM\AITRA` 只保留无关文件（`work`、pelican、考勤表），未迁移。
 - 本地 1.7.0 已处理第 7 节列出的评审问题。用户明确目前没有训练计划，未进行训练或采集。
 - 双栏工作台与专业剪辑界面随 1.7.0 发布。旧版 1.7.0 本机程序和同名 ZIP 保存在 `release\backup-pre-workbench-1.7.0\`。后续可用真实平台直播长录验证封面、预录和舞段识别边界。
@@ -265,7 +264,7 @@ StreamPick/
 
 `DanceDetector` 融合音频、姿态和画面运动得到 0–1 分数；`DanceGate` 做滞回状态机；Watcher 约每 250ms 发布状态；manager 根据 `dancing` 状态决定自动开始/继续/停止正式录制。
 
-**检测参数和信号（含本机 1.7.1）**：
+**检测参数和信号（1.7.1）**：
 
 - 灵敏度阈值（开始/停止）：`low 0.64/0.48`、`normal 0.54/0.38`、`high 0.44/0.30`；
 - 默认开始确认 5 秒，默认停舞尾窗 180 秒（设置可调 2–60 / 5–300 秒）；
@@ -578,3 +577,9 @@ gh release view v1.7.0 --repo nianyumeng-carlos/StreamPick --json url,isDraft,is
 - 12 月 23 日执行 `powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build.ps1`，12 月 24 日按用户“继续执行”完成验证。`StreamPick-1.7.1-win64.zip` 大小 326,465,585 字节，SHA-256 `e750a359946dfbee573e3e534e5e2712c7435636bf3a1dc1e35cf3cdf39961ee`。压缩包 13 个文件与源目录逐个核验，无用户文件。临时空配置的 GUI 能响应并正常退出。CLI 版本 1.7.1，实际分析 6 秒合成片，合并导出 2.543 秒音视频，原片哈希不变。
 - 本机安装目录仍为 1.7.0，核对 13 个程序和文档文件哈希一致。保留配置、日志和录播。未推送本次改动，无新标签，当前正式发布 [v1.7.0](https://github.com/nianyumeng-carlos/StreamPick/releases/tag/v1.7.0) 上次核验 `isDraft=false`、资产 `state=uploaded`。后续待同构图直播实测和用户确认是否安装或发布。
 - 02:57 本机修复提交 `43df68c`，分支 `fix/dance-zero-signal`。随后单独补记提交号，未推送。
+
+### 2026-12-24 04:56 拾流 1.7.1 上线
+
+- 用户明确要求将已验证的 1.7.1 修复版上线。核对远端主分支 `97d6373` 和原最新 [v1.7.0](https://github.com/nianyumeng-carlos/StreamPick/releases/tag/v1.7.0)，未发现同名标签或发布。将 `fix/dance-zero-signal` 快进合并至 `main`，包含修复 `43df68c` 和交接记录 `10d09c7`。本次只更新 `AGENTS.md` 的测试基线和 `PROJECT_HANDOVER.md`，沿用已验证的构建。
+- 发布前再次执行 `python -m unittest discover -s tests -v`，144 项全部通过，无跳过。执行 `git diff --check` 并比对压缩包内全部 13 个文件与构建产物，未发现配置、日志或录播。确认未运行拾流后，仅复制程序和文档至 `release\StreamPick\`，逐项校验哈希，并核对用户配置与同目录旧配置保持原样。未启动真实监控，未进行训练或采集。
+- 待核验 GitHub 发布包 `StreamPick-1.7.1-win64.zip`，326,465,585 字节，SHA-256 `e750a359946dfbee573e3e534e5e2712c7435636bf3a1dc1e35cf3cdf39961ee`。保留历史录播回放与直播实测的区别。
