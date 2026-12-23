@@ -1,6 +1,6 @@
 # StreamPick 项目交接与长期会话记忆
 
-> 最后更新：2026-12-23 20:46（Asia/Shanghai）
+> 最后更新：2026-12-23 20:47（Asia/Shanghai）
 > 维护对象：后续接手本项目的任意 AI / Agent / 开发者
 > 项目目录：`D:\AISL\StreamPick`
 > GitHub：<https://github.com/nianyumeng-carlos/StreamPick>
@@ -15,7 +15,7 @@
 ## 1. 当前状态快照
 
 - 当前版本：**1.7.0**（本机，尚未发布到 GitHub）
-- 当前分支为本地 `ui/workbench-studio`，基于 `main` 的 `bc5815a`（1.7.0 功能提交 `0dab972`）。用户要求先开发，明确通知后才能上线。禁止自行安装、部署、推送、打 tag 或发布。
+- 当前分支为本地 `ui/workbench-studio`，最新功能提交 `577776c`，基于 `main` 的 `bc5815a`（1.7.0 功能提交 `0dab972`）。用户要求先开发，明确通知后才能上线。禁止自行安装、部署、推送、打 tag 或发布。
 - 上次核验的线上发布：**v1.4.6**，GitHub Release：<https://github.com/nianyumeng-carlos/StreamPick/releases/tag/v1.4.6>
 - 上次线上发布包：`StreamPick-1.4.6-win64.zip`，325,864,618 字节，SHA-256 `4ead4b287709ffa52defb0ac7bdad6d60229a32b3c9e4a2480af84139e606691`
 - 测试：2026-12-23 本机开发分支复跑 **137 项全部通过**，命令为 `python -m unittest discover -s tests -v`。上次发布记录中的 v1.4.6 资产状态为 `uploaded`，本次未重新查询远端。
@@ -560,3 +560,4 @@ $env:HTTP_PROXY='http://127.0.0.1:7890'; $env:HTTPS_PROXY='http://127.0.0.1:7890
 - 涉及 `stream_pick/gui/`、`config.py`、`manager.py`、`library.py`、`clips.py`、`recorder.py`、`tests/test_workbench.py`、`tests/test_gui_studio.py`、`tests/test_recorder.py`、README、截图与本交接文档。
 - 回归中复现 FFmpeg 读取导致访问时间改变、合并校验偶发误报。修复后合成视频合并测试连续 12 次通过，补充文件变更保护测试。完整本机环境 `python -m unittest discover -s tests -v` 共 137 项通过，无跳过。`python -m compileall -q stream_pick`、`git diff --check` 通过。临时配置和合成录播验证实际窗口 1180×760、1060×680 及模拟 150% 缩放，修复圆角按钮文字遮挡和紧凑模式操作区裁切。
 - 未读取用户录播做测试，未改用户配置或已安装程序，未训练模型或采集训练数据。未打包、安装、推送、打 tag 或发布。线上资产未重新查询。后续仍需等待用户指令，真实直播长录和各平台封面表现尚待验证。
+- 本地功能提交 `577776c`，随后仅追加交接记录。主分支仍在 `bc5815a`，未推送。
