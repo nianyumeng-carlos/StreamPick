@@ -1,6 +1,6 @@
 # StreamPick 项目交接与长期会话记忆
 
-> 最后更新：2026-12-24 05:36（Asia/Shanghai）
+> 最后更新：2026-12-24 05:37（Asia/Shanghai）
 > 维护对象：后续接手本项目的任意 AI / Agent / 开发者
 > 项目目录：`D:\AISL\StreamPick`
 > GitHub：<https://github.com/nianyumeng-carlos/StreamPick>
@@ -14,7 +14,7 @@
 
 ## 1. 当前状态快照
 
-- 本地开发分支 `feature/daily-compilation`，基线 `main` 的 `fe8c412`。新增录播库「同日合集」和多文件合成，版本号暂沿用 1.7.1。用户要求**先不要上线**，未合并、推送、创建标签、打包或替换安装目录。等待用户体验演示后的反馈。
+- 本地开发分支 `feature/daily-compilation`，基线 `main` 的 `fe8c412`，功能提交 `60c405a`。新增录播库「同日合集」和多文件合成，版本号暂沿用 1.7.1。用户要求**先不要上线**，未合并、推送、创建标签、打包或替换安装目录。等待用户体验演示后的反馈。
 - 已安装和公开版本为 **1.7.1**，发布提交 `9b18001`，标签 `v1.7.1`，功能提交 `43df68c`。本机两项可执行文件与之前发布的 1.7.1 哈希一致。
 - 最新正式发布 [v1.7.1](https://github.com/nianyumeng-carlos/StreamPick/releases/tag/v1.7.1) 于 2026-12-24 04:58（Asia/Shanghai）上线。已核验 GitHub 最新版，`isDraft=false`、`isPrerelease=false`、附件 `state=uploaded`，公开链接匿名请求返回 HTTP 206 和 ZIP 文件头。
 - [StreamPick-1.7.1-win64.zip](https://github.com/nianyumeng-carlos/StreamPick/releases/download/v1.7.1/StreamPick-1.7.1-win64.zip) 共 326,465,585 字节，远端与本地 SHA-256 均为 `e750a359946dfbee573e3e534e5e2712c7435636bf3a1dc1e35cf3cdf39961ee`。已验证历史视频裁切对照，后续可在相同构图下做直播开录实测。
@@ -597,3 +597,4 @@ gh release view v1.7.0 --repo nianyumeng-carlos/StreamPick --json url,isDraft,is
 - `python -m unittest discover -s tests -v` 154 项全部通过，无跳过。覆盖 FLV 转 MP4、不同尺寸、静音、调整顺序、多舞段、重复路径、占用、文件变化、取消、重名、回到合集保留顺序和界面多选。`python -m compileall -q stream_pick tests` 与 `git diff --check` 通过。
 - 使用独立配置和合成示例，在原生窗口测试浅色、深色及 1060×680 小窗口。6 条示例录播跨两天、两个主播，选出同日 4 条，移除聊天后由 24 秒完整录播导出约 18.021 秒带音轨的三段合集。FFmpeg 完整解码通过，第 2、8、15 秒画面依次匹配原第 1、3、4 条素材。操作演示取自测试窗口的真实步骤截图，附操作标注与 3 倍速成片预览。文件在 `D:\AISL\拾流合集演示\`，未包含用户素材。
 - 未用真实长录播做整日压力测试。正式发布仍为 [v1.7.1](https://github.com/nianyumeng-carlos/StreamPick/releases/tag/v1.7.1)，上次核验 `isDraft=false`，ZIP `state=uploaded`。本次仅本地开发，未上线，未改已安装程序、配置、录播或发布资产。
+- 05:37 功能本地提交 `60c405a`，随后单独补记提交号，未推送。
