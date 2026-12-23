@@ -1,6 +1,6 @@
 # StreamPick 项目交接与长期会话记忆
 
-> 最后更新：2026-12-24 04:56（Asia/Shanghai）
+> 最后更新：2026-12-24 04:58（Asia/Shanghai）
 > 维护对象：后续接手本项目的任意 AI / Agent / 开发者
 > 项目目录：`D:\AISL\StreamPick`
 > GitHub：<https://github.com/nianyumeng-carlos/StreamPick>
@@ -14,10 +14,9 @@
 
 ## 1. 当前状态快照
 
-- 当前版本 **1.7.1**，分支 `main`。本机已安装修复版，功能提交 `43df68c`。从 `fix/dance-zero-signal` 快进合并到 `10d09c7`，正在进行 GitHub 发布。
-- 新包 `release\StreamPick-1.7.1-win64.zip` 共 326,465,585 字节，SHA-256 `e750a359946dfbee573e3e534e5e2712c7435636bf3a1dc1e35cf3cdf39961ee`。已验证历史视频裁切对照，后续可在相同构图下做直播开录实测。
-- 最新正式发布 [v1.7.0](https://github.com/nianyumeng-carlos/StreamPick/releases/tag/v1.7.0) 于 2026-12-23 21:27（Asia/Shanghai）上线。已核验 GitHub 最新版，`isDraft=false`、`isPrerelease=false`、附件 `state=uploaded`。
-- [StreamPick-1.7.0-win64.zip](https://github.com/nianyumeng-carlos/StreamPick/releases/download/v1.7.0/StreamPick-1.7.0-win64.zip) 为 326,458,731 字节，SHA-256 `33134e843d1d03af80c6b1ad46021909b08088e8b49ba457e2aa90ac3680f7af`，与本机一致。
+- 当前版本 **1.7.1**，分支 `main`，发布提交 `9b18001`，标签 `v1.7.1`，功能提交 `43df68c`。已合并 `fix/dance-zero-signal` 并推送。本机程序与 GitHub 发布包已同步。
+- 最新正式发布 [v1.7.1](https://github.com/nianyumeng-carlos/StreamPick/releases/tag/v1.7.1) 于 2026-12-24 04:58（Asia/Shanghai）上线。已核验 GitHub 最新版，`isDraft=false`、`isPrerelease=false`、附件 `state=uploaded`，公开链接匿名请求返回 HTTP 206 和 ZIP 文件头。
+- [StreamPick-1.7.1-win64.zip](https://github.com/nianyumeng-carlos/StreamPick/releases/download/v1.7.1/StreamPick-1.7.1-win64.zip) 共 326,465,585 字节，远端与本地 SHA-256 均为 `e750a359946dfbee573e3e534e5e2712c7435636bf3a1dc1e35cf3cdf39961ee`。已验证历史视频裁切对照，后续可在相同构图下做直播开录实测。
 - 最终运行 `python -m unittest discover -s tests -v`，**144 项全部通过，无跳过**。另外核验了打包版主窗口、命令行分析与合集导出、压缩包 13 个文件的哈希。
 - 配置：打包版为 `%APPDATA%\StreamPick\config.json`（格式版本 2）；日志在 `%APPDATA%\StreamPick\logs\stream-pick.log`
 - 2026-12-24 本机运行目录 `release\StreamPick\` 已更新为 **1.7.1**，与 `release\StreamPick-1.7.1\` 的 13 个程序及文档文件逐项校验一致。安装时未发现拾流进程。原用户配置、录播和日志保留。上一正式版的程序仍在 `release\StreamPick-1.7.0\`。
@@ -583,3 +582,4 @@ gh release view v1.7.0 --repo nianyumeng-carlos/StreamPick --json url,isDraft,is
 - 用户明确要求将已验证的 1.7.1 修复版上线。核对远端主分支 `97d6373` 和原最新 [v1.7.0](https://github.com/nianyumeng-carlos/StreamPick/releases/tag/v1.7.0)，未发现同名标签或发布。将 `fix/dance-zero-signal` 快进合并至 `main`，包含修复 `43df68c` 和交接记录 `10d09c7`。本次只更新 `AGENTS.md` 的测试基线和 `PROJECT_HANDOVER.md`，沿用已验证的构建。
 - 发布前再次执行 `python -m unittest discover -s tests -v`，144 项全部通过，无跳过。执行 `git diff --check` 并比对压缩包内全部 13 个文件与构建产物，未发现配置、日志或录播。确认未运行拾流后，仅复制程序和文档至 `release\StreamPick\`，逐项校验哈希，并核对用户配置与同目录旧配置保持原样。未启动真实监控，未进行训练或采集。
 - 待核验 GitHub 发布包 `StreamPick-1.7.1-win64.zip`，326,465,585 字节，SHA-256 `e750a359946dfbee573e3e534e5e2712c7435636bf3a1dc1e35cf3cdf39961ee`。保留历史录播回放与直播实测的区别。
+- 04:58 已公开发布 [v1.7.1](https://github.com/nianyumeng-carlos/StreamPick/releases/tag/v1.7.1)。`git push --atomic` 推送主分支和标签，核对两者均为 `9b18001`。草稿上传后核对文件大小和 SHA-256，再公开为最新版。`gh release view v1.7.1 --json url,tagName,isDraft,isPrerelease,assets,publishedAt` 确认 `isDraft=false`、`isPrerelease=false`、附件 `state=uploaded`，大小及哈希与上方本地包一致。无标签查询也返回 v1.7.1。匿名请求公开 ZIP 前四字节，HTTP 206，签名 `50 4B 03 04`。发布后单独提交交接结果，标签不动。后续可用原构图实测直播开录。
