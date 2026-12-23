@@ -15,7 +15,7 @@
 ## 1. 当前状态快照
 
 - 当前版本：**1.7.0**（本机，尚未发布到 GitHub）
-- 当前分支：`main`；1.7.0 本地更新基于 `540bc8b`，未推送。
+- 当前分支：`main`；最新代码提交为 `0dab972`（1.7.0），未推送。
 - 上次核验的线上发布：**v1.4.6**，GitHub Release：<https://github.com/nianyumeng-carlos/StreamPick/releases/tag/v1.4.6>
 - 上次线上发布包：`StreamPick-1.4.6-win64.zip`，325,864,618 字节，SHA-256 `4ead4b287709ffa52defb0ac7bdad6d60229a32b3c9e4a2480af84139e606691`
 - 测试：2026-12-23 本机复跑 **131 项全部通过**，命令为 `python -m unittest discover -s tests -v`。上次发布记录中的 v1.4.6 资产状态为 `uploaded`，本次未重新查询远端。
@@ -105,7 +105,7 @@
 | 1.4.4 | `baa72f2` | 2026-12-22 | 同一会话断流碎片用 FFmpeg concat 无损合并；定时/大小上限和标题变化仍保持分段 |
 | 1.4.5 | `b332e21` | 2026-12-22 | 仅跳舞增加画面运动佐证，消除空椅/吃饭等静态幻影姿态误触发 |
 | 1.4.6 | `3073df0` | 2026-12-22 | 停舞后继续录制默认 180 秒；期间恢复跳舞继续同一文件；旧配置 25 秒默认值自动迁移为 180 秒 |
-| 1.7.0 | 本地版本 | 2026-12-23 | 智能切片、历史、预录、房间参数、磁盘保护和重连修复 |
+| 1.7.0 | `0dab972` | 2026-12-23 | 智能切片、历史、预录、房间参数、磁盘保护和重连修复 |
 
 GitHub 仓库：<https://github.com/nianyumeng-carlos/StreamPick>（前身名为 `HuyaRecorder`，已公开，MIT）。
 
@@ -537,3 +537,4 @@ $env:HTTP_PROXY='http://127.0.0.1:7890'; $env:HTTPS_PROXY='http://127.0.0.1:7890
 - 构建：沙箱 PyInstaller 排除了 Tk，构建脚本补充启动检查，改用完整本机环境运行 `powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build.ps1`。实测打包主窗口启动与正常退出，命令行版本 1.7.0。打包版 clips 对 6 秒合成片实际运行 MediaPipe，导出指定的两个区间为 2.543 秒音视频合集，原片哈希未变。
 - 本地包 `release\StreamPick-1.7.0-win64.zip` 共 326025094 字节，SHA-256 `b57d97984df62c132f0806f7ffb186ff25d4c105e5701f162f994793f49c8974`。校验 ZIP 内容与产物一致。确认旧程序未运行且原文件与保留的 1.4.6 版本一致后，将 GUI、CLI、README、LICENSE 更新至 `release\StreamPick\` 并校验哈希。未改动原配置、录播与日志。
 - 提交和发布：本地 1.7.0 变更，未推送、未打 tag 或发布线上 Release。后续可做多平台长录实测。
+- 本地代码提交 `0dab972`，本次没有向 GitHub 发送任何文件。
