@@ -1,6 +1,6 @@
 # StreamPick 项目交接与长期会话记忆
 
-> 最后更新：2026-12-23 14:24（Asia/Shanghai）
+> 最后更新：2026-12-23 20:46（Asia/Shanghai）
 > 维护对象：后续接手本项目的任意 AI / Agent / 开发者
 > 项目目录：`D:\AISL\StreamPick`
 > GitHub：<https://github.com/nianyumeng-carlos/StreamPick>
@@ -15,16 +15,16 @@
 ## 1. 当前状态快照
 
 - 当前版本：**1.7.0**（本机，尚未发布到 GitHub）
-- 当前分支：`main`；最新代码提交为 `0dab972`（1.7.0），未推送。
+- 当前分支为本地 `ui/workbench-studio`，基于 `main` 的 `bc5815a`（1.7.0 功能提交 `0dab972`）。用户要求先开发，明确通知后才能上线。禁止自行安装、部署、推送、打 tag 或发布。
 - 上次核验的线上发布：**v1.4.6**，GitHub Release：<https://github.com/nianyumeng-carlos/StreamPick/releases/tag/v1.4.6>
 - 上次线上发布包：`StreamPick-1.4.6-win64.zip`，325,864,618 字节，SHA-256 `4ead4b287709ffa52defb0ac7bdad6d60229a32b3c9e4a2480af84139e606691`
-- 测试：2026-12-23 本机复跑 **131 项全部通过**，命令为 `python -m unittest discover -s tests -v`。上次发布记录中的 v1.4.6 资产状态为 `uploaded`，本次未重新查询远端。
+- 测试：2026-12-23 本机开发分支复跑 **137 项全部通过**，命令为 `python -m unittest discover -s tests -v`。上次发布记录中的 v1.4.6 资产状态为 `uploaded`，本次未重新查询远端。
 - 配置：打包版为 `%APPDATA%\StreamPick\config.json`（格式版本 2）；日志在 `%APPDATA%\StreamPick\logs\stream-pick.log`
 - 用户正在使用的运行目录是 `release\StreamPick\`（运行中的 exe 可能锁定该目录），新的版本化构建在 `release\StreamPick-1.7.0\`
 - 安装状态（2026-12-23）：`release\StreamPick\` 已更新为 **1.7.0**；`config.json`、`recordings\`、`logs\` 原样保留，安装时未发现 StreamPick 进程在运行，未找到桌面/开始菜单快捷方式需要更新。
 - 项目迁移（2026-12-22 20:22）：主项目、图标概念目录和训练计划已从 `D:\AIJM\AITRA` 迁移到 `D:\AISL`；`D:\AISL\StreamPick\` 是当前项目目录。用户配置 `record_root` 已更新为 `D:\AISL\StreamPick\release\StreamPick\recordings`，原配置备份为 `%APPDATA%\StreamPick\config.before-move-20261222.json`。`D:\AIJM\AITRA` 只保留无关文件（`work`、pelican、考勤表），未迁移。
 - 本地 1.7.0 已处理第 7 节列出的评审问题。用户明确目前没有训练计划，未进行训练或采集。
-- 最近一次会话任务为升级到 1.7.0，重点为智能切片、历史管理和录制可靠性。详见第 5 节和日志末尾。
+- 用户已选第一套和第三套组合。开发分支完成双栏监控、录播库、深浅外观与暗色三栏剪辑器，未更改版本号，已安装的 1.7.0 与本机 ZIP 均保持原状。新界面暂未实测真实平台直播与长时间录制，等待用户明确上线指令。
 
 ### 本机关键路径
 
@@ -119,7 +119,7 @@ GitHub 仓库：<https://github.com/nianyumeng-carlos/StreamPick>（前身名为
 - `recorder.py` 依据 FFmpeg 的 out_time_us 记录检测分数。重连合并使用 ffprobe 获取各片实际时长以平移时间轴，先检查重复路径、文件身份、音视频参数、磁盘和输出时长，失败保留碎片。独占文件名、按组累计分段额度、确认落盘后通知。默认预留 1024 MB。查询命令不启动录制，配置更新成功写盘后才切换内存状态。
 - `dance.py` 使用一个检测输入、两个二进制输出管道。可选 0–30 秒低清预录，默认关闭，经 MPEG-TS 透传至每间最多 32 MB 的内存缓冲。开录后单独保存预录 TS 文件。短断流冻结收尾，恢复动作清零；长断流仍受保护。房间可覆盖灵敏度、开始/停止时间及预录秒数。
 - `clips.py`、`media.py`、`gui/studio.py` 提供时间轴、按分数划分舞段、本机旧片分析、定位预览、增删改、分开、撤销、选段或全部导出、精确 MP4、关键帧 MKV 和 MP4 合集。CLI 子命令 `clips` 支持 `--analyze`、重复 `--range` 和 `--export`。工作流依赖 ffmpeg 和 ffprobe，播放选段使用同目录 ffplay。实时预估可能与原片有时差。
-- 版本号取自 `stream_pick/__init__.py`。构建脚本检查 Tk 初始化，只向版本化目录写入；保持 UTF-8 BOM。沙箱缺少可用 Tcl/Tk，可能跳过 GUI 测试或打包遗漏 tkinter。应使用完整本机 Tk 环境。项目当前有 131 项测试，源码入口与配置格式仍兼容旧版。
+- 版本号取自 `stream_pick/__init__.py`。构建脚本检查 Tk 初始化，只向版本化目录写入；保持 UTF-8 BOM。沙箱缺少可用 Tcl/Tk，可能跳过 GUI 测试或打包遗漏 tkinter。应使用完整本机 Tk 环境。开发分支当前有 137 项测试，源码入口与配置格式仍兼容旧版。
 
 
 ### 5.1 运行入口与目录
@@ -301,11 +301,12 @@ StreamPick/
 
 ### 5.8 图形界面 / CLI / 通知
 
-- GUI：Tkinter 深色主题（`theme.py`，橙 #F28A22 强调色），页面：直播间（搜索/筛选/统计/卡片）、设置（滚动区域 + 固定保存栏）、日志（实时日志、复制/清空/打开目录）。添加/编辑对话框使用 `Toplevel` 模态（`wait_window`），包含录制模式（全程/仅跳舞）、画质、线路、自动录制、录制轮播/重播。
-- 品牌：窗口标题/侧栏标题 `拾流 StreamPick`/`STREAM PICK`，空房间空状态用 `assets/icon.png` 作为图标/占位；没有生成的首字头像；平台头像不抓取，避免把首字当主播头像。
+- GUI 延续 Tkinter。工作台左栏检索房间，右侧显示平台封面、状态、分数与最近录制。无封面时用山景装饰背景。通过 SQLite 按房间查找已完成的录制，排除缺失与占用路径。封面、磁盘、索引查询在后台执行，刷新时核对所属房间与封面地址。
+- 深浅色由 `settings.dark_mode` 保存，默认浅色。仅修改外观不会唤醒录制工作线程。设置、日志、对话框和录播库跟随外观。剪辑页固定深色，按可见区域串行生成片段缩略图，主预览上限 960×540。点击紫色片段关联列表和时间轴，青绿色柱状图显示动作分数。Ctrl+1/2/3 保留，Ctrl+4 打开录播库，Ctrl+5 打开智能切片。
+- 品牌沿用拾流 StreamPick 与 `assets/icon.png` 双色行书图标。
 - 单实例：Mutex `Local\StreamPick.GUI.v1`；系统托盘用 `pystray`（可选，构建/无托盘环境降级）；开机自启写 HKCU Run 值 `StreamPick`。
 - CLI：`python cli_entry.py ...` 或打包 `stream-pick.exe`；全局 `--config` 必须在子命令前；子命令 `check/add/list/status/remove/run/version`；`check`、`add`、`list`、`status` 的 `--json` 输出 UTF-8（冻结版也强制控制台 UTF-8，避免中文管道乱码）。`add` 在写入后调用 `manager.add_room(..., start_worker=False)`，不会在添加时意外开始录制；`run` 是阻塞式监控，Ctrl+C 优雅停止。`add --mode always|dance` 选项；`--no-auto` 只监控不自动录；`--record-replay` 允许录制轮播。
-- 截图：`docs/screenshots/rooms-live.png`、`settings.png`、`dance-settings.png`、`logs.png` 已更新为 1.4.6 品牌与设置；构建包包含 docs。截图需避免把旧版或锁屏画面写入文档；此前桌面锁屏时 `ImageGrab` 截到壁纸是正常现象，不是 UI 问题。
+- `docs/screenshots/` 下的 workbench、workbench-dark、library、studio 和 preferences 为开发分支的原生窗口截图，使用模拟房间和本地合成视频。未使用用户录播或真实配置。Windows 截取移出屏幕的窗口可能得到纯白图片，需逐张检查。
 
 ### 5.9 构建与发布流程
 
@@ -345,7 +346,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build.ps1
 5. **停舞尾窗而非手动定时器**：1.4.6 通过把 `DanceGate.stop_seconds` 默认 180 秒来保持录制会话，真正恢复跳舞会继续写入同一个文件；不要改成“停止后再新开文件/重新检测再起录”，否则会破坏用户要的连续性。
 6. **配置持久化**：1.4.0 把配置迁出安装目录，避免用户每次更新重新添加；旧路径迁移要保留相对录制目录到旧目录的绝对路径，不能悄悄改位置。1.4.6 迁移 `version < 2` 且 `dance_stop_seconds == 25`，仅迁默认值。
 7. **品牌与 UI**：拾流 / StreamPick 与“双色行书”图标是用户亲自选定的；不要随意恢复旧 Huya 配色/图标/生成式头像。
-8. **发布保护**：任何构建/发布操作都不得删除用户录播和配置；1.4.2 前后曾因重建发布目录误删用户数据的教训已经写入构建脚本保护逻辑。不要在运行时目录上做破坏性清理。
+8. **断流分段校验**　FFmpeg 读文件可改变访问时间，直接比较完整 stat 结果可能误报。覆盖首段与删除成功合并的后续分段前均调用 `_same_segment`，核对文件身份、大小、纳秒修改时间、ctime 与权限等，不比较访问时间。
+9. **发布保护**：任何构建/发布操作都不得删除用户录播和配置；1.4.2 前后曾因重建发布目录误删用户数据的教训已经写入构建脚本保护逻辑。不要在运行时目录上做破坏性清理。
 
 ---
 
@@ -538,3 +540,23 @@ $env:HTTP_PROXY='http://127.0.0.1:7890'; $env:HTTPS_PROXY='http://127.0.0.1:7890
 - 本地包 `release\StreamPick-1.7.0-win64.zip` 共 326025094 字节，SHA-256 `b57d97984df62c132f0806f7ffb186ff25d4c105e5701f162f994793f49c8974`。校验 ZIP 内容与产物一致。确认旧程序未运行且原文件与保留的 1.4.6 版本一致后，将 GUI、CLI、README、LICENSE 更新至 `release\StreamPick\` 并校验哈希。未改动原配置、录播与日志。
 - 提交和发布：本地 1.7.0 变更，未推送、未打 tag 或发布线上 Release。后续可做多平台长录实测。
 - 本地代码提交 `0dab972`，本次没有向 GitHub 发送任何文件。
+
+### 2026-12-23 16:28 拾流界面设计方案
+
+- 用户希望了解新的 UI 设计方向，尚未要求实施。参考现有截图与 1.7.0 交互，保留双色行书图标，在会话内制作三种方案，共用录播库与剪辑预览。推荐左侧房间列表、右侧选中房间详情，切片时突出原片预览和时间轴。
+- 验证使用可视化工具的 render.py 和 Chrome 无头渲染检查首屏，并模拟三个方案的切换页面、房间、片段及导出预览。均为示例数据，无真实录制或导出操作。
+- 仓库仅更新 PROJECT_HANDOVER.md，未改源码、配置或录播，未重跑应用测试。无新增提交、tag、打包或发布。界面方案待用户选择，训练继续暂缓。
+
+### 2026-12-23 16:41 三种桌面风格预览
+
+- 用户要求把上次提到的三种风格各做一版看看。在会话内展示苹果极简、Windows 11 Fluent、专业暗色剪辑，沿用同一组示意封面、房间、片段和现有图标，支持切换页面、调整模拟起止点与预览导出。
+- 使用 render.py、Chrome 无头渲染检查布局，脚本模拟三个版本的房间、录播库、剪辑与边界操作。测试使用示例数据，不读取真实录播。未重跑 1.7.0 的应用测试。
+- 仓库仅更新 PROJECT_HANDOVER.md，未改程序、配置或发布包，未提交、推送、打 tag 或发布。尚未选定最终风格或实施技术方案。
+
+### 2026-12-23 20:46 双栏工作台与专业剪辑工作区（仅本地开发）
+
+- 用户选定第一套苹果极简工作台和第三套专业暗色剪辑组合，要求先开发，等明确通知再上线。
+- 在独立本地分支实现双栏直播监控、切换外观、房间封面与状态、收尾倒计时、磁盘信息、最近录制直达剪辑。录播库独立入口，剪辑页用舞段列表、原片预览、片段属性、双轨时间轴和按需加载缩略图，保留原有分析、微调、撤销、导出和取消。未改识别算法、180 秒收尾和恢复同一文件规则。
+- 涉及 `stream_pick/gui/`、`config.py`、`manager.py`、`library.py`、`clips.py`、`recorder.py`、`tests/test_workbench.py`、`tests/test_gui_studio.py`、`tests/test_recorder.py`、README、截图与本交接文档。
+- 回归中复现 FFmpeg 读取导致访问时间改变、合并校验偶发误报。修复后合成视频合并测试连续 12 次通过，补充文件变更保护测试。完整本机环境 `python -m unittest discover -s tests -v` 共 137 项通过，无跳过。`python -m compileall -q stream_pick`、`git diff --check` 通过。临时配置和合成录播验证实际窗口 1180×760、1060×680 及模拟 150% 缩放，修复圆角按钮文字遮挡和紧凑模式操作区裁切。
+- 未读取用户录播做测试，未改用户配置或已安装程序，未训练模型或采集训练数据。未打包、安装、推送、打 tag 或发布。线上资产未重新查询。后续仍需等待用户指令，真实直播长录和各平台封面表现尚待验证。

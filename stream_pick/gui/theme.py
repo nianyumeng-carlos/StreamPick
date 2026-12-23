@@ -3,55 +3,71 @@
 from __future__ import annotations
 
 import ctypes
+from dataclasses import dataclass
 import sys
 from typing import Any
 
 FONT_FAMILY = "Microsoft YaHei UI"
 MONO_FAMILY = "Cascadia Mono"
 
-BG = "#0E131A"
-SURFACE = "#131B25"
-CARD = "#18222F"
-CARD_ALT = "#1D2938"
-CARD_HOVER = "#223044"
-BORDER = "#2A3849"
-BORDER_LIGHT = "#35475C"
-FIELD = "#0D141D"
-TEXT = "#EAF0F8"
-TEXT_SOFT = "#C4CFDD"
-MUTED = "#8796AB"
-ACCENT = "#FF8A1F"
-ACCENT_HOVER = "#FFA13F"
-ACCENT_DARK = "#D96C08"
-ACCENT_TEXT = "#1C1206"
-GREEN = "#38D391"
-RED = "#FF5E6C"
-BLUE = "#5AA9FF"
-PURPLE = "#B992FF"
-YELLOW = "#FFC857"
+@dataclass
+class Palette:
+    BG: str = "#f7f8fb"
+    SURFACE: str = "#eef1f8"
+    CARD: str = "#ffffff"
+    CARD_ALT: str = "#f1f3f7"
+    CARD_HOVER: str = "#e7ebf2"
+    BORDER: str = "#e1e5ed"
+    BORDER_LIGHT: str = "#cbd2de"
+    FIELD: str = "#fafbfe"
+    TEXT: str = "#151b2b"
+    TEXT_SOFT: str = "#465269"
+    MUTED: str = "#67738a"
+    ACCENT: str = "#0669ef"
+    ACCENT_HOVER: str = "#1879fa"
+    ACCENT_DARK: str = "#0859cc"
+    ACCENT_TEXT: str = "#fdfdff"
+    GREEN: str = "#00816b"
+    RED: str = "#d92d48"
+    BLUE: str = "#1166d8"
+    PURPLE: str = "#7055c4"
+    YELLOW: str = "#aa5a00"
+    DANGER: str = "#ffedf0"
+    SELECTED: str = "#e2eeff"
 
-COLORS = {
-    "bg": BG,
-    "surface": SURFACE,
-    "card": CARD,
-    "card_alt": CARD_ALT,
-    "card_hover": CARD_HOVER,
-    "border": BORDER,
-    "border_light": BORDER_LIGHT,
-    "field": FIELD,
-    "text": TEXT,
-    "text_soft": TEXT_SOFT,
-    "muted": MUTED,
-    "accent": ACCENT,
-    "accent_hover": ACCENT_HOVER,
-    "accent_dark": ACCENT_DARK,
-    "accent_text": ACCENT_TEXT,
-    "green": GREEN,
-    "red": RED,
-    "blue": BLUE,
-    "purple": PURPLE,
-    "yellow": YELLOW,
-}
+
+ui = Palette()
+DARK = Palette(
+    BG="#111215", SURFACE="#18191e", CARD="#202126", CARD_ALT="#2a2c33",
+    CARD_HOVER="#353842", BORDER="#35373f", BORDER_LIGHT="#484d5b", FIELD="#16181e",
+    TEXT="#f2f3f7", TEXT_SOFT="#c4c9d5", MUTED="#a0a8bb", ACCENT="#2575ed",
+    ACCENT_HOVER="#3183ff", ACCENT_DARK="#1564d7", GREEN="#53cfb4",
+    RED="#ff8595", BLUE="#7db6ff", PURPLE="#b5a3ff", YELLOW="#f8bd70",
+    DANGER="#48232e", SELECTED="#243b5e",
+)
+
+
+def recolor(widget, changes: dict[str, str], skip=None) -> None:
+    """Keep inputs, selections and running tasks intact when switching palettes."""
+    if widget is skip:
+        return
+    options = {}
+    for key in ("background", "foreground", "highlightbackground", "highlightcolor",
+                "insertbackground", "selectbackground", "activebackground", "activeforeground"):
+        if key in widget.keys():
+            old = str(widget.cget(key))
+            if old in changes:
+                options[key] = changes[old]
+    if options:
+        widget.configure(**options)
+    if widget.winfo_class() == "Text":
+        for name in widget.tag_names():
+            old = widget.tag_cget(name, "foreground")
+            if old in changes:
+                widget.tag_configure(name, foreground=changes[old])
+    for child in widget.winfo_children():
+        recolor(child, changes, skip)
+
 
 def font(size: int = 10, weight: str = "normal") -> tuple[str, int, str]:
     return (FONT_FAMILY, size, weight)
@@ -83,7 +99,7 @@ def set_app_user_model_id(app_id: str = "StreamPick.GUI") -> None:
         pass
 
 
-def apply_dark_titlebar(window: Any) -> None:
+def apply_dark_titlebar(window: Any, dark: bool | None = None) -> None:
     """尽可能让 Windows 10/11 的标题栏使用深色。不支持时静默忽略。"""
     if sys.platform != "win32":
         return
@@ -102,22 +118,25 @@ def apply_dark_titlebar(window: Any) -> None:
             ctypes.c_uint,
         ]
         dwmapi.DwmSetWindowAttribute.restype = ctypes.c_long
-        value = ctypes.c_int(1)
+        value = ctypes.c_int(int(ui == DARK if dark is None else dark))
         for attribute in (20, 19):
             dwmapi.DwmSetWindowAttribute(hwnd, attribute, ctypes.byref(value), ctypes.sizeof(value))
     except Exception:  # noqa: BLE001
         pass
 
 
-def setup_theme(root: Any) -> None:
+def setup_theme(root: Any, dark: bool = False) -> dict[str, str]:
     """配置 ttk 控件样式；窗口创建后调用一次。"""
     from tkinter import ttk
 
-    root.configure(bg=BG)
-    root.option_add("*TCombobox*Listbox.background", FIELD)
-    root.option_add("*TCombobox*Listbox.foreground", TEXT)
-    root.option_add("*TCombobox*Listbox.selectBackground", ACCENT)
-    root.option_add("*TCombobox*Listbox.selectForeground", ACCENT_TEXT)
+    target = DARK if dark else Palette()
+    changes = {v: getattr(target, k) for k, v in vars(ui).items()}
+    vars(ui).update(vars(target))
+    root.configure(bg=ui.BG)
+    root.option_add("*TCombobox*Listbox.background", ui.FIELD)
+    root.option_add("*TCombobox*Listbox.foreground", ui.TEXT)
+    root.option_add("*TCombobox*Listbox.selectBackground", ui.ACCENT)
+    root.option_add("*TCombobox*Listbox.selectForeground", ui.ACCENT_TEXT)
     root.option_add("*TCombobox*Listbox.font", f"{{{FONT_FAMILY}}} 10")
 
     style = ttk.Style(root)
@@ -128,28 +147,28 @@ def setup_theme(root: Any) -> None:
 
     style.configure(
         ".",
-        background=BG,
-        foreground=TEXT,
-        fieldbackground=FIELD,
-        bordercolor=BORDER,
-        lightcolor=BORDER,
-        darkcolor=BORDER,
-        troughcolor=SURFACE,
+        background=ui.BG,
+        foreground=ui.TEXT,
+        fieldbackground=ui.FIELD,
+        bordercolor=ui.BORDER,
+        lightcolor=ui.BORDER,
+        darkcolor=ui.BORDER,
+        troughcolor=ui.SURFACE,
         font=font(10),
-        focuscolor=ACCENT,
+        focuscolor=ui.ACCENT,
     )
-    style.configure("TFrame", background=BG)
-    style.configure("Card.TFrame", background=CARD)
-    style.configure("Surface.TFrame", background=SURFACE)
+    style.configure("TFrame", background=ui.BG)
+    style.configure("Card.TFrame", background=ui.CARD)
+    style.configure("Surface.TFrame", background=ui.SURFACE)
 
     # ------------------------------------------------------------- buttons
     style.configure(
         "TButton",
-        background=CARD_ALT,
-        foreground=TEXT,
-        bordercolor=BORDER,
-        lightcolor=CARD_ALT,
-        darkcolor=CARD_ALT,
+        background=ui.CARD_ALT,
+        foreground=ui.TEXT,
+        bordercolor=ui.BORDER,
+        lightcolor=ui.CARD_ALT,
+        darkcolor=ui.CARD_ALT,
         padding=(14, 8),
         relief="flat",
         borderwidth=1,
@@ -158,60 +177,60 @@ def setup_theme(root: Any) -> None:
     )
     style.map(
         "TButton",
-        background=[("disabled", "#202A38"), ("pressed", "#26364A"), ("active", CARD_HOVER)],
-        foreground=[("disabled", "#647187")],
-        bordercolor=[("active", BORDER_LIGHT)],
-        lightcolor=[("active", CARD_HOVER)],
-        darkcolor=[("active", CARD_HOVER)],
+        background=[("disabled", ui.CARD_ALT), ("pressed", ui.BORDER), ("active", ui.CARD_HOVER)],
+        foreground=[("disabled", ui.MUTED)],
+        bordercolor=[("active", ui.BORDER_LIGHT)],
+        lightcolor=[("active", ui.CARD_HOVER)],
+        darkcolor=[("active", ui.CARD_HOVER)],
     )
 
     style.configure(
         "Accent.TButton",
-        background=ACCENT,
-        foreground=ACCENT_TEXT,
-        bordercolor=ACCENT,
-        lightcolor=ACCENT,
-        darkcolor=ACCENT,
+        background=ui.ACCENT,
+        foreground=ui.ACCENT_TEXT,
+        bordercolor=ui.ACCENT,
+        lightcolor=ui.ACCENT,
+        darkcolor=ui.ACCENT,
         font=font(10, "bold"),
     )
     style.map(
         "Accent.TButton",
-        background=[("disabled", "#4A3A2A"), ("pressed", ACCENT_DARK), ("active", ACCENT_HOVER)],
-        foreground=[("disabled", "#9A8B7B")],
-        bordercolor=[("active", ACCENT_HOVER), ("pressed", ACCENT_DARK)],
-        lightcolor=[("active", ACCENT_HOVER), ("pressed", ACCENT_DARK)],
-        darkcolor=[("active", ACCENT_HOVER), ("pressed", ACCENT_DARK)],
+        background=[("disabled", ui.BORDER), ("pressed", ui.ACCENT_DARK), ("active", ui.ACCENT_HOVER)],
+        foreground=[("disabled", ui.MUTED)],
+        bordercolor=[("active", ui.ACCENT_HOVER), ("pressed", ui.ACCENT_DARK)],
+        lightcolor=[("active", ui.ACCENT_HOVER), ("pressed", ui.ACCENT_DARK)],
+        darkcolor=[("active", ui.ACCENT_HOVER), ("pressed", ui.ACCENT_DARK)],
     )
 
     style.configure(
         "Ghost.TButton",
-        background=CARD,
-        foreground=TEXT_SOFT,
-        bordercolor=BORDER,
-        lightcolor=CARD,
-        darkcolor=CARD,
+        background=ui.CARD,
+        foreground=ui.TEXT_SOFT,
+        bordercolor=ui.BORDER,
+        lightcolor=ui.CARD,
+        darkcolor=ui.CARD,
         padding=(12, 7),
     )
     style.map(
         "Ghost.TButton",
-        background=[("pressed", "#1B2A3C"), ("active", CARD_HOVER)],
-        foreground=[("active", TEXT)],
-        bordercolor=[("active", BORDER_LIGHT)],
+        background=[("pressed", ui.BORDER), ("active", ui.CARD_HOVER)],
+        foreground=[("active", ui.TEXT)],
+        bordercolor=[("active", ui.BORDER_LIGHT)],
     )
 
     style.configure(
         "TinyGhost.TButton",
-        background=CARD,
-        foreground=TEXT_SOFT,
-        bordercolor=BORDER,
+        background=ui.CARD,
+        foreground=ui.TEXT_SOFT,
+        bordercolor=ui.BORDER,
         padding=(10, 4),
         font=font(9),
     )
     style.map(
         "TinyGhost.TButton",
-        background=[("pressed", "#1B2A3C"), ("active", CARD_HOVER)],
-        foreground=[("active", TEXT)],
-        bordercolor=[("active", BORDER_LIGHT)],
+        background=[("pressed", ui.BORDER), ("active", ui.CARD_HOVER)],
+        foreground=[("active", ui.TEXT)],
+        bordercolor=[("active", ui.BORDER_LIGHT)],
     )
 
     style.configure(
@@ -234,113 +253,158 @@ def setup_theme(root: Any) -> None:
 
     style.configure(
         "Remove.TButton",
-        background="#2A1A20",
-        foreground="#FF8A95",
-        bordercolor="#4A2932",
-        lightcolor="#2A1A20",
-        darkcolor="#2A1A20",
+        background=ui.DANGER,
+        foreground=ui.RED,
+        bordercolor=ui.DANGER,
+        lightcolor=ui.DANGER,
+        darkcolor=ui.DANGER,
         padding=(12, 7),
     )
     style.map(
         "Remove.TButton",
-        background=[("active", "#3A232B"), ("pressed", "#22141A")],
-        foreground=[("active", "#FFB0B8")],
+        background=[("active", ui.CARD_HOVER), ("pressed", ui.BORDER)],
+        foreground=[("active", ui.RED)],
     )
 
     style.configure(
         "Link.TButton",
-        background=CARD,
-        foreground=BLUE,
-        bordercolor=CARD,
-        lightcolor=CARD,
-        darkcolor=CARD,
+        background=ui.CARD,
+        foreground=ui.BLUE,
+        bordercolor=ui.CARD,
+        lightcolor=ui.CARD,
+        darkcolor=ui.CARD,
         padding=(4, 2),
         font=font(9),
     )
     style.map(
         "Link.TButton",
-        background=[("active", CARD)],
-        foreground=[("active", "#86C2FF")],
-        bordercolor=[("active", CARD)],
+        background=[("active", ui.CARD)],
+        foreground=[("active", ui.ACCENT)],
+        bordercolor=[("active", ui.CARD)],
     )
 
     # ----------------------------------------------------------- text input
     style.configure(
         "TEntry",
-        fieldbackground=FIELD,
-        foreground=TEXT,
-        insertcolor=TEXT,
-        bordercolor=BORDER,
-        lightcolor=BORDER,
-        darkcolor=BORDER,
+        fieldbackground=ui.FIELD,
+        foreground=ui.TEXT,
+        insertcolor=ui.TEXT,
+        bordercolor=ui.BORDER,
+        lightcolor=ui.BORDER,
+        darkcolor=ui.BORDER,
         padding=(9, 7),
     )
     style.map(
         "TEntry",
-        fieldbackground=[("disabled", "#111923"), ("readonly", "#111923")],
-        foreground=[("disabled", MUTED), ("readonly", MUTED)],
-        bordercolor=[("focus", ACCENT), ("disabled", BORDER)],
-        lightcolor=[("focus", ACCENT)],
-        darkcolor=[("focus", ACCENT)],
+        fieldbackground=[("disabled", ui.CARD_ALT), ("readonly", ui.CARD_ALT)],
+        foreground=[("disabled", ui.MUTED), ("readonly", ui.MUTED)],
+        bordercolor=[("focus", ui.ACCENT), ("disabled", ui.BORDER)],
+        lightcolor=[("focus", ui.ACCENT)],
+        darkcolor=[("focus", ui.ACCENT)],
     )
 
     style.configure(
         "TCombobox",
-        fieldbackground=FIELD,
-        background=CARD_ALT,
-        foreground=TEXT,
-        arrowcolor=TEXT_SOFT,
-        bordercolor=BORDER,
-        lightcolor=BORDER,
-        darkcolor=BORDER,
+        fieldbackground=ui.FIELD,
+        background=ui.CARD_ALT,
+        foreground=ui.TEXT,
+        arrowcolor=ui.TEXT_SOFT,
+        bordercolor=ui.BORDER,
+        lightcolor=ui.BORDER,
+        darkcolor=ui.BORDER,
         padding=(9, 7),
     )
     style.map(
         "TCombobox",
-        fieldbackground=[("readonly", FIELD), ("disabled", "#111923")],
-        foreground=[("readonly", TEXT), ("disabled", MUTED)],
-        background=[("active", CARD_HOVER), ("pressed", CARD_HOVER)],
-        arrowcolor=[("active", TEXT)],
-        bordercolor=[("focus", ACCENT), ("active", BORDER_LIGHT)],
-        lightcolor=[("focus", ACCENT)],
-        darkcolor=[("focus", ACCENT)],
+        fieldbackground=[("readonly", ui.FIELD), ("disabled", ui.CARD_ALT)],
+        foreground=[("readonly", ui.TEXT), ("disabled", ui.MUTED)],
+        background=[("active", ui.CARD_HOVER), ("pressed", ui.CARD_HOVER)],
+        arrowcolor=[("active", ui.TEXT)],
+        bordercolor=[("focus", ui.ACCENT), ("active", ui.BORDER_LIGHT)],
+        lightcolor=[("focus", ui.ACCENT)],
+        darkcolor=[("focus", ui.ACCENT)],
     )
 
     # -------------------------------------------------------- checkbutton
     style.configure(
         "Card.TCheckbutton",
-        background=CARD,
-        foreground=TEXT,
+        background=ui.CARD,
+        foreground=ui.TEXT,
         padding=(0, 4),
         font=font(10),
     )
     style.map(
         "Card.TCheckbutton",
-        background=[("active", CARD)],
-        foreground=[("disabled", MUTED)],
-        indicatorcolor=[("selected", ACCENT), ("!selected", FIELD)],
+        background=[("active", ui.CARD)],
+        foreground=[("disabled", ui.MUTED)],
+        indicatorcolor=[("selected", ui.ACCENT), ("!selected", ui.FIELD)],
     )
 
     style.configure(
         "Vertical.TScrollbar",
-        background="#334155",
-        troughcolor=BG,
-        bordercolor=BG,
-        arrowcolor=MUTED,
-        lightcolor="#334155",
-        darkcolor="#334155",
+        background=ui.BORDER_LIGHT,
+        troughcolor=ui.BG,
+        bordercolor=ui.BG,
+        arrowcolor=ui.MUTED,
+        lightcolor=ui.BORDER_LIGHT,
+        darkcolor=ui.BORDER_LIGHT,
         gripcount=0,
         arrowsize=11,
         width=11,
     )
     style.map(
         "Vertical.TScrollbar",
-        background=[("active", "#475569"), ("pressed", ACCENT)],
+        background=[("active", ui.MUTED), ("pressed", ui.ACCENT)],
     )
     style.configure(
         "TSeparator",
-        background=BORDER,
-        bordercolor=BORDER,
-        lightcolor=BORDER,
-        darkcolor=BORDER,
+        background=ui.BORDER,
+        bordercolor=ui.BORDER,
+        lightcolor=ui.BORDER,
+        darkcolor=ui.BORDER,
     )
+
+    style.configure("Horizontal.TProgressbar", background=ui.ACCENT, troughcolor=ui.BORDER,
+                    lightcolor=ui.ACCENT, darkcolor=ui.ACCENT, borderwidth=0, thickness=5)
+    _rounded_buttons(root, style, dark)
+    return changes
+
+
+def _rounded_buttons(root, style, dark):
+    """Nine-slice backgrounds keep native ttk focus, state and keyboard handling."""
+    from PIL import Image, ImageDraw, ImageTk
+
+    if not hasattr(root, "_button_images"):
+        root._button_images = []
+    for name, bg, hover, fg, radius in (
+        ("Primary", ui.ACCENT, ui.ACCENT_HOVER, ui.ACCENT_TEXT, 17),
+        ("Stop", ui.DANGER, "#642e3d" if dark else "#ffdce2", ui.RED, 17),
+        ("Soft", ui.CARD_ALT, ui.CARD_HOVER, ui.TEXT_SOFT, 15),
+        ("Tab", ui.CARD_ALT, ui.CARD_HOVER, ui.TEXT_SOFT, 9),
+        ("Active", ui.CARD, ui.CARD, ui.TEXT, 9),
+        ("Tool", "#2a2b31", "#3a3c46", "#e6e6ec", 6),
+        ("Export", "#aa9bff", "#c0b5ff", "#181529", 7),
+    ):
+        element = name + ("Dark" if dark else "Light") + ".surface"
+        if element not in style.element_names():
+            frames = []
+            for color in (bg, hover, ui.CARD_ALT if name != "Tool" else "#202126"):
+                d = 2 * radius + 2
+                im = Image.new("RGBA", (d*3, d*3))
+                ImageDraw.Draw(im).rounded_rectangle((0, 0, d*3-1, d*3-1), radius*3, color)
+                frames.append(ImageTk.PhotoImage(im.resize((d, d), Image.Resampling.LANCZOS), master=root))
+            root._button_images.extend(frames)
+            style.element_create(element, "image", frames[0], ("disabled", frames[2]),
+                                 ("active", frames[1]), border=radius, padding=0, sticky="nsew")
+        key = name + ".TButton"
+        style.layout(key, [(element, {"sticky": "nsew", "children": [
+            ("Button.padding", {"sticky": "nsew", "children": [
+                ("Button.label", {"sticky": "nsew"})]})]})])
+        compact = name in ("Tool", "Tab", "Active")
+        surface = {"Tool": "#1c1d21", "Export": "#1c1d21", "Tab": ui.CARD_ALT,
+                   "Active": ui.CARD_ALT}.get(name, ui.CARD)
+        style.configure(key, width=0, anchor="center", foreground=fg, background=surface,
+                        padding=(11, 5) if compact else (16, 8),
+                        font=font(9 if compact else 10, "normal" if name in ("Tool", "Tab", "Soft") else "bold"))
+        style.map(key, foreground=[("disabled", ui.MUTED), ("!disabled", fg)],
+                  background=[("disabled", surface), ("!disabled", surface)])

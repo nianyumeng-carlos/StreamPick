@@ -173,6 +173,18 @@ def build_concat_command(
     ]
 
 
+def _same_segment(before: os.stat_result, after: os.stat_result) -> bool:
+    """FFmpeg reads can update atime. Preserve identity and modification checks."""
+    return (os.path.samestat(before, after)
+            and before.st_size == after.st_size
+            and before.st_mtime_ns == after.st_mtime_ns
+            and before.st_ctime_ns == after.st_ctime_ns
+            and before.st_mode == after.st_mode
+            and before.st_nlink == after.st_nlink
+            and before.st_uid == after.st_uid
+            and before.st_gid == after.st_gid)
+
+
 class RecorderSession(threading.Thread):
     """单个直播间的连续录制会话。由 RoomWorker 启动，同一房间同一时间最多一个。"""
 
@@ -923,7 +935,7 @@ class RecorderSession(threading.Thread):
             expected = sum(i["duration"] for i in inputs)
             if (output["streams"] != inputs[0]["streams"]
                     or abs(output["duration"] - expected) > max(.75, expected * .005)
-                    or any(p.stat() != stamp for p, stamp in zip(paths, stamps))):
+                    or any(not _same_segment(stamp, p.stat()) for p, stamp in zip(paths, stamps))):
                 log.warning("%s 分段发生变化或合并校验失败，保留原片", self._label())
                 return
             os.replace(temp_path, first)
@@ -942,7 +954,7 @@ class RecorderSession(threading.Thread):
         removed = []
         for path, segment, stamp in zip(paths[1:], group[1:], stamps[1:]):
             try:
-                if path.stat() != stamp or path.samefile(first):
+                if not _same_segment(stamp, path.stat()) or path.samefile(first):
                     continue
                 path.unlink()
                 removed.append(path)

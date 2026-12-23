@@ -1,235 +1,232 @@
-"""直播间列表页面。"""
-
+"""Two-pane monitor. Snapshots drive the UI, workers own recording state."""
 from __future__ import annotations
 
+import queue
+import shutil
+import threading
 import time
 import tkinter as tk
+from collections import deque
+from datetime import datetime
+from pathlib import Path
 from tkinter import messagebox, ttk
 from typing import Any
+
+from PIL import Image, ImageTk
 
 from ..app_paths import resource_path
 from ..naming import format_duration, human_size
 from ..platforms import platform_info, room_native_id, room_platform
-from .theme import (
-    ACCENT,
-    ACCENT_TEXT,
-    BG,
-    BORDER,
-    CARD,
-    CARD_HOVER,
-    FIELD,
-    FONT_FAMILY,
-    GREEN,
-    MUTED,
-    RED,
-    TEXT,
-    TEXT_SOFT,
-    YELLOW,
-    font,
-)
+from .artwork import SKIES, glyph, landscape, load_cover, rounded
+from .theme import font, ui
 from .widgets import ScrollableFrame, open_path, truncate
 
-FILTERS = [
-    ("all", "全部"),
-    ("live", "直播/轮播"),
-    ("recording", "录制中"),
-    ("offline", "未开播"),
-    ("error", "异常"),
-]
+FILTERS = ("全部", "直播/轮播", "录制中", "未开播", "异常")
 
-STATUS_STYLES: dict[str, tuple[str, str, str]] = {
-    "connecting": ("正在连接", "#7CBBFF", "#162738"),
-    "reconnecting": ("断流重连", "#FFC857", "#362B19"),
-    "merging": ("合并中", "#C7A5FF", "#211B30"),
-    "recording": ("录制中", "#FF9AA3", "#2E1B21"),
-    "live": ("直播中", GREEN, "#132A20"),
-    "replay": ("轮播中", "#C7A5FF", "#211B30"),
-    "offline": ("未开播", MUTED, "#1E2A38"),
-    "error": ("异常", RED, "#2E1B21"),
-    "checking": ("检测中", "#7CBBFF", "#162738"),
-}
+
+def room_status(room):
+    if (room.get("dance") or {}).get("tail_remaining") is not None and room.get("is_recording"):
+        return "收尾中", ui.YELLOW
+    return {
+        "connecting": ("连接中", ui.BLUE), "reconnecting": ("断流重连", ui.YELLOW),
+        "merging": ("合并中", ui.PURPLE), "recording": ("录制中", ui.RED),
+        "live": ("直播中", ui.GREEN), "replay": ("轮播中", ui.PURPLE),
+        "offline": ("未开播", ui.MUTED), "error": ("异常", ui.RED),
+    }.get(room.get("status"), ("检测中", ui.BLUE))
+
+
+def platform(room):
+    return platform_info(room.get("platform") or room_platform(room["room_id"])).name
+
+
+def label(parent, text="", color=None, size=10, bold=False, **kw):
+    return tk.Label(parent, text=text, bg=parent["bg"], fg=color or ui.TEXT,
+                    font=font(size, "bold" if bold else "normal"), bd=0,
+                    anchor="w", **kw)
+
+
+def panel(parent, **kw):
+    row = tk.Frame(parent, bg=parent["bg"])
+    row.pack(fill="x", **kw)
+    return row
 
 
 class RoomCard:
-    """单个直播间卡片（非 Frame 子类，内部维护 outer 容器）。"""
+    """Detail pane for the selected room."""
 
-    def __init__(self, parent: tk.Misc, app: Any, data: dict[str, Any], settings: dict[str, Any]) -> None:
+    def __init__(self, parent, app, data, settings):
         self.app = app
         self.manager = app.manager
-        self.data = dict(data)
-        self._last_data = self.data
-        self._last_settings = settings
-        self._pending_action: str | None = None
-        self._pending_after_id: str | None = None
-        self._last_width = 0
-        self._progress_ratio: float | None = None
+        self._pending_action = self._pending_after_id = None
+        self._art_key = None
+        self.art = landscape(0)
+        self.samples = ()
+        self.latest = None
+        self.outer = tk.Frame(parent, bg=ui.CARD)
+        self.outer.bind("<Destroy>", lambda _: self._clear_pending())
+        top = panel(self.outer, pady=(0, 18))
+        self.primary_btn = ttk.Button(top, command=self._toggle_recording, cursor="hand2")
+        self.primary_btn.pack(side="right", padx=(10, 0))
+        for name, action in (("房间设置", self._edit), ("录制目录", self._open_folder)):
+            ttk.Button(top, text=name, command=action, style="Soft.TButton",
+                       cursor="hand2").pack(side="right", padx=4)
+        self.name = label(top, size=18, bold=True, width=1)
+        self.name.pack(fill="x", pady=(0, 4))
+        self.meta = label(top, color=ui.MUTED, size=9, width=1)
+        self.meta.pack(fill="x")
 
-        self.outer = tk.Frame(
-            parent, bg=CARD, highlightbackground=BORDER, highlightthickness=1
-        )
-        self.body = tk.Frame(self.outer, bg=CARD)
-        self.body.pack(fill="x", padx=16, pady=13)
+        bottom = panel(self.outer, side="bottom", pady=(16, 0))
+        tk.Frame(bottom, height=1, bg=ui.BORDER).pack(fill="x", pady=(0, 14))
+        self.last_image = label(bottom)
+        self.last_image.pack(side="left", padx=(0, 12))
+        self.cut = ttk.Button(bottom, text="智能切片", style="Primary.TButton",
+                              cursor="hand2", command=self._cut)
+        self.cut.pack(side="right")
+        self.last_title = label(bottom, "上次录制", bold=True, width=1)
+        self.last_title.pack(fill="x")
+        self.last_info = label(bottom, color=ui.MUTED, size=9, width=1)
+        self.last_info.pack(fill="x", pady=(4, 0))
 
-        self.top = tk.Frame(self.body, bg=CARD)
-        self.top.pack(fill="x")
-        self.top.grid_columnconfigure(0, weight=1)
+        detail = panel(self.outer, side="bottom", pady=(18, 4))
+        self.graph = tk.Canvas(detail, bg=ui.CARD, bd=0, highlightthickness=0, width=230, height=48)
+        self.graph.pack(side="right", padx=(12, 0))
+        self.signal = label(detail, size=12, bold=True, width=1)
+        self.signal.pack(fill="x")
+        self.metrics = label(detail, color=ui.TEXT_SOFT, size=9, width=1)
+        self.metrics.pack(fill="x", pady=(6, 0))
+        self.note = label(self.outer, color=ui.MUTED, size=9, width=1)
+        self.note.pack(side="bottom", fill="x", pady=(9, 0))
 
-        self.info = tk.Frame(self.top, bg=CARD)
-        self.info.grid(row=0, column=0, sticky="nsew", padx=(0, 12))
-
-        name_row = tk.Frame(self.info, bg=CARD)
-        name_row.pack(fill="x", anchor="w")
-        self.name_label = tk.Label(
-            name_row, text="", bg=CARD, fg=TEXT, font=font(13, "bold"), anchor="w"
-        )
-        self.name_label.pack(side="left")
-        self.status_pill = tk.Label(
-            name_row,
-            text="",
-            bg="#1E2A38",
-            fg=MUTED,
-            font=font(9, "bold"),
-            padx=8,
-            pady=2,
-        )
-        self.status_pill.pack(side="left", padx=(10, 0))
-        self.mode_pill = tk.Label(
-            name_row,
-            text="",
-            bg=CARD_HOVER,
-            fg=MUTED,
-            font=font(9),
-            padx=7,
-            pady=2,
-        )
-        self.mode_pill.pack(side="left", padx=(6, 0))
-
-        self.title_label = tk.Label(
-            self.info,
-            text="",
-            bg=CARD,
-            fg=TEXT_SOFT,
-            font=font(10),
-            anchor="w",
-            justify="left",
-            wraplength=500,
-        )
-        self.title_label.pack(fill="x", anchor="w", pady=(6, 0))
-
-        self.meta_label = tk.Label(
-            self.info,
-            text="",
-            bg=CARD,
-            fg=MUTED,
-            font=font(9),
-            anchor="w",
-            justify="left",
-            wraplength=500,
-        )
-        self.meta_label.pack(fill="x", anchor="w", pady=(6, 0))
-
-        self.error_label = tk.Label(
-            self.info,
-            text="",
-            bg=CARD,
-            fg=RED,
-            font=font(9),
-            anchor="w",
-            justify="left",
-            wraplength=500,
-        )
-        self.dance_label = tk.Label(
-            self.info,
-            text="",
-            bg=CARD,
-            fg=TEXT_SOFT,
-            font=font(9),
-            anchor="w",
-            justify="left",
-            wraplength=500,
-        )
-
-        self.actions = tk.Frame(self.top, bg=CARD)
-        self.actions.grid(row=0, column=2, sticky="ne")
-        self.primary_btn = ttk.Button(
-            self.actions,
-            text="等待开播",
-            style="Ghost.TButton",
-            width=13,
-            state="disabled",
-            command=self._toggle_recording,
-        )
-        self.primary_btn.pack(fill="x")
-        sub_row = tk.Frame(self.actions, bg=CARD)
-        sub_row.pack(fill="x", pady=(7, 0))
-        sub_row.grid_columnconfigure(0, weight=1)
-        sub_row.grid_columnconfigure(1, weight=1)
-        self.open_btn = ttk.Button(
-            sub_row,
-            text="打开目录",
-            style="TinyGhost.TButton",
-            command=self._open_folder,
-        )
-        self.open_btn.grid(row=0, column=0, sticky="ew", padx=(0, 3))
-        self.edit_btn = ttk.Button(
-            sub_row, text="设置", style="TinyGhost.TButton", command=self._edit
-        )
-        self.edit_btn.grid(row=0, column=1, sticky="ew", padx=(3, 0))
-
-        # 录制状态条
-        self.rec_frame = tk.Frame(self.body, bg=CARD)
-        rec_row = tk.Frame(self.rec_frame, bg=CARD)
-        rec_row.pack(fill="x")
-        self.rec_dot = tk.Label(
-            rec_row, text="●", bg=CARD, fg=RED, font=(FONT_FAMILY, 10)
-        )
-        self.rec_dot.pack(side="left")
-        self.rec_label = tk.Label(
-            rec_row,
-            text="",
-            bg=CARD,
-            fg=TEXT_SOFT,
-            font=font(9),
-            anchor="w",
-        )
-        self.rec_label.pack(side="left", padx=(6, 0))
-        self.progress = tk.Canvas(
-            self.rec_frame, height=5, bg=CARD, highlightthickness=0, bd=0
-        )
-        self.progress.bind("<Configure>", lambda _e: self._redraw_progress())
-        self._rec_shown = False
-
-        self.outer.bind("<Configure>", self._on_configure)
+        self.hero = tk.Canvas(self.outer, bg=ui.CARD, bd=0, highlightthickness=0, width=1, height=1)
+        self.hero.pack(fill="both", expand=True)
+        self.hero.bind("<Configure>", self._paint)
         self.update(data, settings)
 
-    # ------------------------------------------------------------- look/layout
-    def _on_configure(self, event: tk.Event) -> None:
-        width = max(1, int(event.width))
-        if width == self._last_width:
-            return
-        self._last_width = width
-        wrap = max(240, width - 310)
-        for label in (
-            self.title_label,
-            self.meta_label,
-            self.error_label,
-            self.dance_label,
-        ):
-            label.configure(wraplength=wrap)
+    def _cut(self):
+        if self.latest:
+            self.app.open_editor(Path(self.latest["path"]))
+        else:
+            self.app.open_history()
 
-    def _redraw_progress(self) -> None:
-        ratio = self._progress_ratio
-        if ratio is None:
+    def show_latest(self, item):
+        self.latest = item
+        if item:
+            stamp = datetime.fromtimestamp(item["stamp"]/1e9)
+            text = f"{stamp:%Y-%m-%d  %H:%M}    ·    {human_size(item['size'])}"
+            if item.get("duration"):
+                text += "    ·    " + format_duration(item["duration"])
+            if item.get("edited"):
+                text += "    ·    已标记"
+        else:
+            text = "暂无已完成的录制，可打开本地视频"
+        self.last_title.configure(text="上次录制" if item else "本地录播")
+        self.last_info.configure(text=text)
+        self.cut.configure(text="智能切片" if item else "打开录播库", compound="left",
+                           image=glyph(self.outer, "cut" if item else "studio", ui.ACCENT_TEXT))
+
+    def _paint(self, _event=None):
+        c = self.hero
+        w, h = c.winfo_width(), c.winfo_height()
+        if w < 60 or h < 50:
             return
-        self.progress.delete("all")
-        width = max(10, self.progress.winfo_width())
-        height = 5
-        self.progress.create_rectangle(0, 0, width, height, fill=BORDER, outline="")
-        fill_width = int(width * max(0.0, min(1.0, ratio)))
-        if fill_width > 0:
-            self.progress.create_rectangle(
-                0, 0, max(2, fill_width), height, fill=ACCENT, outline=""
-            )
+        key = (w, h, id(self.art))
+        if self._art_key != key:
+            self._art_key = key
+            self.photo = ImageTk.PhotoImage(rounded(self.art, (w, h), 17, shade=True))
+            c.delete("all")
+            c.create_image(0, 0, anchor="nw", image=self.photo)
+            self.mini = ImageTk.PhotoImage(rounded(self.art, (72, 46)))
+            self.last_image.configure(image=self.mini)
+        c.delete("caption")
+        room = self.data
+        rec = room.get("recording") or {}
+        status, _ = room_status(room)
+        duration = format_duration(rec.get("duration") or 0) if rec else ""
+        quality = rec.get("quality") or room.get("quality")
+        quality = quality if quality and quality != "auto" else "自动画质"
+        c.create_oval(20, 23, 29, 32, fill="#ff5069" if room.get("is_recording") else "#d2ddf3",
+                      outline="", tags="caption")
+        def caption(x, y, text, anchor="w", size=10):
+            c.create_text(x, y, text=text, anchor=anchor, fill="#ffffff",
+                          font=font(size, "bold"), tags="caption")
+        caption(38, 27, f"{status}   {duration}")
+        caption(w-20, 27, quality, "e")
+        if h > 80:
+            limit = max(10, int((w-175) / 9))
+            caption(21, h-29, truncate(room.get("title") or room.get("streamer") or "拾流", limit), size=11)
+            if rec:
+                caption(w-21, h-29, human_size(rec.get("size") or 0), "e")
+        ratio = self._compute_progress(rec, self.settings) if rec else None
+        if ratio is not None:
+            c.create_line(21, h-7, w-21, h-7, fill="#686f83", width=3, tags="caption")
+            c.create_line(21, h-7, 21+(w-42)*min(ratio, 1), h-7, fill="#89bdff", width=3, tags="caption")
+
+    def _signals(self):
+        room = self.data
+        dance = room.get("dance") or {}
+        rec = room.get("recording") or {}
+        tail = dance.get("tail_remaining")
+        checking = room.get("dance_mode") and room.get("is_live") and not room.get("manual_force")
+        state, _ = room_status(room)
+        title = {"未开播": "等待开播", "录制中": "正在录制直播"}.get(state, state)
+        subtitle = "自动录制已开启" if room.get("auto_record") else "自动录制已关闭"
+        if room.get("manual_paused"):
+            title, subtitle = "已手动暂停", "本场自动录制已暂停，可手动恢复"
+        elif checking:
+            title = "已识别持续舞蹈" if dance.get("dancing") else "正在检测舞蹈"
+            if not dance.get("running"):
+                title = "等待跳舞检测"
+            if tail is not None:
+                title = "停舞收尾    " + format_duration(tail)
+            elif not dance.get("dancing") and dance.get("progress"):
+                title += f"    {min(99, int(dance['progress'] * 100))}%"
+            subtitle = dance.get("reason") or "等待分析数据"
+            if dance.get("connected"):
+                subtitle = "综合 {:.0%}      动作 {:.0%}      节拍 {:.0%}".format(
+                    dance.get("score", 0), dance.get("pose_score", 0), dance.get("audio_score", 0))
+        elif rec:
+            subtitle = "本段 " + format_duration(rec.get("segment_duration") or 0)
+            subtitle += "     ·     " + ("手动录制" if room.get("manual_force") else "全程录制")
+        if room.get("error") and not rec:
+            title, subtitle = f"检查失败  ·  连续 {room.get('consecutive_errors') or 1} 次", room["error"]
+        self.signal.configure(text=title)
+        self.metrics.configure(text=truncate(subtitle, 66), fg=ui.RED if room.get("error") and not rec else ui.TEXT_SOFT)
+        graph = self.graph
+        graph.delete("all")
+        if checking and self.samples:
+            for i, value in enumerate(reversed(self.samples)):
+                x = 227 - 4*i
+                graph.create_line(x, 46, x, 44-42*value, fill=ui.ACCENT, width=2)
+        else:
+            graph.create_text(228, 22, text="房间 " + room_native_id(room["room_id"], room.get("platform")),
+                              fill=ui.MUTED, anchor="e", font=font(9))
+
+    def update(self, data, settings):
+        self.data = data
+        self.settings = settings
+        self.name.configure(text=truncate(data.get("streamer") or data["room_id"], 32))
+        mode = "仅跳舞" if data.get("dance_mode") else "全程录制"
+        policy = "自动" if data.get("auto_record") else "手动"
+        self.meta.configure(text=f"{platform(data)}  ·  {mode}  ·  {policy}")
+        checked = data.get("last_checked")
+        check = time.strftime("%H:%M:%S", time.localtime(checked)) if checked else "等待首次检查"
+        rec = data.get("recording") or {}
+        cdn = rec.get("cdn") or data.get("cdn")
+        cdn = cdn if cdn and cdn != "auto" else "自动"
+        dance = data.get("dance") or {}
+        info = [f"线路 {cdn}", f"检查 {check}"]
+        if dance.get("tail_remaining") is not None:
+            info.append("恢复跳舞将继续写入同一文件")
+        elif dance.get("running") and dance.get("reason"):
+            info.append(dance["reason"])
+        if rec and data.get("dance_mode") and dance.get("tail_remaining") is None:
+            info.append("本段 " + format_duration(rec.get("segment_duration") or 0))
+        self.note.configure(text=truncate("     ·     ".join(info), 94))
+        self._paint()
+        self._signals()
+        alive = bool(data.get("session_alive", data.get("is_recording")))
+        self._settle_pending(alive)
+        self._update_primary(data.get("status"), data.get("live_status"), alive)
 
     def _compute_progress(
         self, recording: dict[str, Any], settings: dict[str, Any]
@@ -249,110 +246,6 @@ class RoomCard:
         if not ratios:
             return None
         return max(ratios)
-
-    # ------------------------------------------------------------------ update
-    def update(self, data: dict[str, Any], settings: dict[str, Any]) -> None:
-        self.data = dict(data)
-        self._last_data = self.data
-        self._last_settings = settings
-        room_id = str(data.get("room_id") or "")
-        streamer = str(data.get("streamer") or "未知主播")
-        status = str(data.get("status") or "checking")
-        is_recording = bool(data.get("is_recording"))
-        live_status = str(data.get("live_status") or "unknown")
-
-        self.name_label.configure(text=truncate(streamer, 26))
-        title = truncate(data.get("title") or "（暂无直播标题）", 66)
-        self.title_label.configure(text=title)
-        status_key = "recording" if is_recording else status
-        label, fg, bg = STATUS_STYLES.get(status_key, STATUS_STYLES["checking"])
-        self.status_pill.configure(text=label, fg=fg, bg=bg)
-
-        if bool(data.get("manual_paused")):
-            self.mode_pill.configure(text="自动暂停", fg=YELLOW, bg="#2E2918")
-            if self.mode_pill.winfo_manager() != "pack":
-                self.mode_pill.pack(side="left", padx=(6, 0))
-        elif bool(data.get("manual_force")):
-            self.mode_pill.configure(text="手动", fg="#7CBBFF", bg="#172A3D")
-            if self.mode_pill.winfo_manager() != "pack":
-                self.mode_pill.pack(side="left", padx=(6, 0))
-        elif bool(data.get("auto_record")):
-            if bool(data.get("dance_mode")):
-                self.mode_pill.configure(text="仅跳舞", fg="#FFB463", bg="#322417")
-            else:
-                self.mode_pill.configure(text="自动", fg=MUTED, bg="#223044")
-            if self.mode_pill.winfo_manager() != "pack":
-                self.mode_pill.pack(side="left", padx=(6, 0))
-        else:
-            if self.mode_pill.winfo_manager() == "pack":
-                self.mode_pill.pack_forget()
-
-        quality = str(data.get("quality") or "auto")
-        cdn = str(data.get("cdn") or "auto")
-        quality_label = "自动" if quality == "auto" else quality
-        cdn_label = "自动" if cdn == "auto" else cdn
-        checked = data.get("last_checked") or 0
-        if checked:
-            try:
-                checked_text = time.strftime("%H:%M:%S", time.localtime(float(checked)))
-            except (TypeError, ValueError, OSError):
-                checked_text = "—"
-        else:
-            checked_text = "等待首次检查"
-        platform_name = platform_info(
-            str(data.get("platform") or room_platform(room_id))
-        ).name
-        native = room_native_id(room_id, data.get("platform"))
-        self.meta_label.configure(
-            text=f"{platform_name} · 房间 {native} · 画质 {quality_label} · 线路 {cdn_label} · 检查 {checked_text}"
-        )
-
-        error = str(data.get("error") or "").strip()
-        if error and not is_recording:
-            count = int(data.get("consecutive_errors") or 0)
-            prefix = f"连续 {count} 次错误：" if count > 1 else "错误："
-            self.error_label.configure(text=truncate(prefix + error, 74))
-            if self.error_label.winfo_manager() != "pack":
-                self.error_label.pack(fill="x", anchor="w", pady=(3, 0))
-        else:
-            if self.error_label.winfo_manager() == "pack":
-                self.error_label.pack_forget()
-
-        dance = data.get("dance") or {}
-        show_dance = (
-            bool(data.get("dance_mode"))
-            and live_status == "live"
-            and not data.get("manual_force")
-        )
-        if show_dance:
-            running = bool(dance.get("running"))
-            dancing = bool(dance.get("dancing"))
-            reason = str(dance.get("reason") or "").strip()
-            progress = float(dance.get("progress") or 0.0)
-            if not running:
-                text = "跳舞检测：等待启动…"
-            elif reason:
-                text = f"跳舞检测：{reason}"
-            else:
-                text = "跳舞检测中…"
-            if progress > 0 and not dancing:
-                text += f"（{min(99, int(progress * 100))}%）"
-            if running and dance.get("tail_remaining") is not None:
-                text = "停舞收尾 · 剩余 " + format_duration(float(dance["tail_remaining"])) + " · 恢复跳舞将继续录制"
-            if running and dance.get("connected"):
-                text += "   动作 {:.0%}  节拍 {:.0%}  综合 {:.0%}".format(
-                    dance.get("pose_score", 0), dance.get("audio_score", 0), dance.get("score", 0))
-            self.dance_label.configure(
-                text=truncate(text, 74), fg=GREEN if dancing else TEXT_SOFT
-            )
-            if self.dance_label.winfo_manager() != "pack":
-                self.dance_label.pack(fill="x", anchor="w", pady=(3, 0))
-        elif self.dance_label.winfo_manager() == "pack":
-            self.dance_label.pack_forget()
-
-        self._settle_pending(is_recording)
-        self._update_primary(status, live_status, bool(data.get("session_alive", is_recording)))
-        self._update_recording(data, settings, is_recording)
 
     def _clear_pending(self) -> None:
         self._pending_action = None
@@ -376,71 +269,31 @@ class RoomCard:
         can_start = bool(self.data.get("can_start"))
         if is_recording:
             self.primary_btn.configure(
-                text="停止录制", style="Danger.TButton", state="normal"
+                text="停止录制", style="Stop.TButton", state="normal",
+                image=glyph(self.outer, "stop", ui.RED), compound="left"
             )
         elif can_start:
             self.primary_btn.configure(
-                text="开始录制", style="Accent.TButton", state="normal"
+                text="开始录制", style="Primary.TButton", state="normal",
+                image=glyph(self.outer, "record", ui.ACCENT_TEXT), compound="left"
             )
         elif live_status == "replay" and not bool(self.data.get("record_replay")):
             self.primary_btn.configure(
-                text="轮播未录制", style="Ghost.TButton", state="disabled"
+                text="轮播未录制", style="Soft.TButton", state="disabled", image=""
             )
         elif status in ("offline",) or live_status == "offline":
             self.primary_btn.configure(
-                text="等待开播", style="Ghost.TButton", state="disabled"
+                text="等待开播", style="Soft.TButton", state="disabled", image=""
             )
         elif status == "checking":
             self.primary_btn.configure(
-                text="检测中…", style="Ghost.TButton", state="disabled"
+                text="检测中…", style="Soft.TButton", state="disabled", image=""
             )
         else:
             self.primary_btn.configure(
-                text="暂不可录", style="Ghost.TButton", state="disabled"
+                text="暂不可录", style="Soft.TButton", state="disabled", image=""
             )
 
-    def _update_recording(
-        self, data: dict[str, Any], settings: dict[str, Any], is_recording: bool
-    ) -> None:
-        recording = data.get("recording") or {}
-        if not is_recording:
-            if self._rec_shown:
-                self.rec_frame.pack_forget()
-                self._rec_shown = False
-            return
-        if not self._rec_shown:
-            self.rec_frame.pack(fill="x", pady=(11, 0))
-            self._rec_shown = True
-
-        duration = format_duration(float(recording.get("duration") or 0))
-        seg_duration = format_duration(float(recording.get("segment_duration") or 0))
-        size = human_size(float(recording.get("size") or 0))
-        quality = str(recording.get("quality") or data.get("quality") or "")
-        quality_label = "自动" if not quality or quality == "auto" else quality
-        cdn = str(recording.get("cdn") or data.get("cdn") or "")
-        cdn_label = "自动" if not cdn or cdn == "auto" else cdn
-        parts = [
-            f"录制中 {duration}",
-            f"本段 {seg_duration}",
-            size,
-            quality_label,
-        ]
-        if cdn_label:
-            parts.append(cdn_label)
-        self.rec_label.configure(text=truncate(" · ".join(parts), 76))
-
-        ratio = self._compute_progress(recording, settings)
-        self._progress_ratio = ratio
-        if ratio is None:
-            if self.progress.winfo_manager() == "pack":
-                self.progress.pack_forget()
-        else:
-            if self.progress.winfo_manager() != "pack":
-                self.progress.pack(fill="x", pady=(8, 0))
-            self.progress.update_idletasks()
-            self._redraw_progress()
-
-    # ----------------------------------------------------------------- actions
     def _toggle_recording(self) -> None:
         if self._pending_action is not None:
             return
@@ -476,11 +329,10 @@ class RoomCard:
                 return
         except tk.TclError:
             return
-        self._last_data = self.data
         self._update_primary(
-            str(self._last_data.get("status") or ""),
-            str(self._last_data.get("live_status") or ""),
-            bool(self._last_data.get("session_alive", self._last_data.get("is_recording"))),
+            str(self.data.get("status") or ""),
+            str(self.data.get("live_status") or ""),
+            bool(self.data.get("session_alive", self.data.get("is_recording"))),
         )
 
     def _open_folder(self) -> None:
@@ -490,383 +342,316 @@ class RoomCard:
         self.app.open_edit_dialog(str(self.data.get("room_id") or ""))
 
 
+
 class RoomsPage(tk.Frame):
-    def __init__(self, parent: tk.Misc, app: Any) -> None:
-        super().__init__(parent, bg=BG)
+    def __init__(self, parent, app):
+        super().__init__(parent, bg=ui.CARD)
         self.app = app
         self.manager = app.manager
-        self.cards: dict[str, RoomCard] = {}
-        self._rooms_by_id: dict[str, dict[str, Any]] = {}
-        self._snapshot: dict[str, Any] = {}
-        self._layout_sig: tuple[Any, ...] | None = None
-        self._filter = "all"
-        self._search = ""
-        self._apply_after: str | None = None
-        self._placeholder = "搜索主播、房间号或标题"
-        self._search_placeholder_active = True
-        self._empty_mode: str | None = None
-        self._empty_frame: tk.Frame | None = None
-        self._empty_logo: Any = None
+        self.selected_id = None
+        self.detail = None
+        self.rows = {}
+        self.rooms = {}
+        self.snapshot = {}
+        self.samples = {}
+        self.reading_times = {}
+        self.covers = {}
+        self.loading = set()
+        self.inbox = queue.SimpleQueue()
+        self.checking = False
+        self.last_check = 0.
+        self.visible = False
         self._build()
 
-    # --------------------------------------------------------------------- UI
-    def _build(self) -> None:
-        header = tk.Frame(self, bg=BG)
-        header.pack(fill="x", padx=28, pady=(22, 0))
+    @property
+    def latest_path(self):
+        if self.detail and self.detail.latest:
+            return Path(self.detail.latest["path"])
+        return None
 
-        title_row = tk.Frame(header, bg=BG)
-        title_row.pack(fill="x")
-        title_box = tk.Frame(title_row, bg=BG)
-        title_box.pack(side="left")
-        tk.Label(
-            title_box, text="直播间", bg=BG, fg=TEXT, font=font(21, "bold")
-        ).pack(anchor="w")
-        tk.Label(
-            title_box,
-            text="自动监控开播、录制直播与轮播，按标题自动分段保存。",
-            bg=BG,
-            fg=MUTED,
-            font=font(9),
-        ).pack(anchor="w", pady=(3, 0))
+    def _build(self):
+        rail = tk.Frame(self, width=self.app.rail_width, bg=ui.SURFACE)
+        rail.pack(side="left", fill="y")
+        rail.pack_propagate(False)
+        tk.Frame(self, bg=ui.BORDER, width=1).pack(side="left", fill="y")
+        self.main = tk.Frame(self, bg=ui.CARD)
+        self.main.pack(fill="both", expand=True, padx=31, pady=(20, 22))
+        header = panel(rail, padx=21, pady=(19, 12))
+        self.count = label(header, "直播间", bold=True)
+        self.count.pack(side="left")
+        self.live = label(header, color=ui.MUTED, size=9)
+        self.live.pack(side="right")
+        search = panel(rail, padx=16, pady=(0, 10))
+        self.filter = ttk.Combobox(search, values=FILTERS, state="readonly", width=7, font=font(9))
+        self.filter.current(0)
+        self.filter.pack(side="right", padx=(6, 0))
+        self.filter.bind("<<ComboboxSelected>>", self._sync)
+        self.query = tk.StringVar()
+        self.search = ttk.Entry(search, width=1, textvariable=self.query, font=font(9))
+        self.search.pack(fill="x", expand=True)
+        self.prompt = tk.Label(self.search, text="搜索主播或房间号", fg=ui.MUTED, font=font(9))
+        self.prompt.configure(bg=ui.FIELD, cursor="xterm")
+        self.prompt.bind("<Button-1>", lambda _: self.search.focus_set())
+        self.search.bind("<FocusIn>", lambda _: self.prompt.place_forget())
+        self.search.bind("<FocusOut>", self._prompt)
+        self.search.bind("<Escape>", self._clear)
+        self.query.trace_add("write", self._sync)
+        self._prompt()
 
-        self.refresh_btn = ttk.Button(
-            title_row, text="刷新全部", style="Ghost.TButton", command=self._refresh
-        )
-        self.refresh_btn.pack(side="right", padx=(10, 0))
-        self.add_btn = ttk.Button(
-            title_row,
-            text="＋ 添加直播间",
-            style="Accent.TButton",
-            command=self.app.open_add_dialog,
-        )
-        self.add_btn.pack(side="right")
+        foot = panel(rail, side="bottom", padx=20, pady=(10, 21))
+        actions = panel(foot, pady=(0, 10))
+        self.refresh_btn = ttk.Button(actions, text="刷新全部", command=self._refresh, style="Tab.TButton")
+        self.refresh_btn.pack(side="left")
+        self.stats = label(actions, size=9, color=ui.MUTED)
+        self.stats.pack(side="right")
+        tk.Frame(foot, height=1, bg=ui.BORDER).pack(fill="x", pady=(0, 11))
+        storage = panel(foot)
+        label(storage, "录制盘", ui.TEXT_SOFT, 9).pack(side="left")
+        self.disk = label(storage, "正在读取…", ui.MUTED, 9)
+        self.disk.pack(side="right")
+        self.bar = tk.Canvas(foot, height=5, width=1, bd=0, highlightthickness=0, bg=ui.BORDER)
+        self.fill = tk.Frame(self.bar, bg=ui.ACCENT)
+        self.bar.pack(fill="x", pady=(8, 0))
+        self.scroll = ScrollableFrame(rail, bg=ui.SURFACE)
+        self.scroll.pack(fill="both", expand=True, padx=(12, 4))
+        self.scroll.inner.columnconfigure(0, weight=1)
+        self.scroll.canvas.configure(yscrollcommand=self._scrollbar)
+        self.empty = tk.Frame(self.main, bg=ui.CARD)
+        with Image.open(resource_path("assets/icon.png")) as icon:
+            self.icon = ImageTk.PhotoImage(icon.resize((70, 70), Image.Resampling.LANCZOS))
+        label(self.empty, image=self.icon).pack()
+        self.headline = label(self.empty, size=16, bold=True)
+        self.headline.pack(pady=(16, 8))
+        self.hint = label(self.empty, color=ui.MUTED)
+        self.hint.pack()
+        self.cta = ttk.Button(self.empty, style="Primary.TButton")
+        self.cta.pack(pady=(22, 0))
 
-        filter_row = tk.Frame(header, bg=BG)
-        filter_row.pack(fill="x", pady=(15, 0))
-        self.search_entry = tk.Entry(
-            filter_row,
-            width=34,
-            bg=FIELD,
-            fg=TEXT,
-            insertbackground=TEXT,
-            relief="flat",
-            highlightthickness=1,
-            highlightbackground=BORDER,
-            highlightcolor=ACCENT,
-            font=font(10),
-        )
-        self.search_entry.pack(side="left", ipady=6)
-        self.search_entry.insert(0, self._placeholder)
-        self.search_entry.configure(fg=MUTED)
-        self.search_entry.bind("<FocusIn>", self._on_search_focus_in)
-        self.search_entry.bind("<FocusOut>", self._on_search_focus_out)
-        self.search_entry.bind("<KeyRelease>", self._on_search_key)
-        self.search_entry.bind("<Escape>", self._on_search_escape)
+    def _scrollbar(self, start, end):
+        bar = self.scroll.vbar
+        if float(start) <= 0 and float(end) >= 1:
+            bar.pack_forget()
+        elif not bar.winfo_manager():
+            bar.pack(side="right", fill="y", before=self.scroll.canvas)
+        bar.set(start, end)
 
-        chips = tk.Frame(filter_row, bg=BG)
-        chips.pack(side="left", padx=(16, 0))
-        self.filter_buttons: dict[str, tk.Button] = {}
-        for key, label in FILTERS:
-            button = tk.Button(
-                chips,
-                text=label,
-                command=lambda k=key: self._set_filter(k),
-                bg=CARD,
-                fg=TEXT_SOFT,
-                activebackground=CARD_HOVER,
-                activeforeground=TEXT,
-                relief="flat",
-                bd=0,
-                highlightthickness=0,
-                padx=11,
-                pady=6,
-                font=font(9, "bold"),
-                cursor="hand2",
-                width=8,
-            )
-            button.pack(side="left", padx=(0, 6))
-            self.filter_buttons[key] = button
+    def _prompt(self, *_):
+        if not self.query.get() and self.focus_get() != self.search:
+            self.prompt.place(x=9, rely=.5, anchor="w")
 
-        stats = tk.Frame(self, bg=BG)
-        stats.pack(fill="x", padx=22, pady=(18, 6))
-        for index in range(4):
-            stats.grid_columnconfigure(index, weight=1, uniform="stat")
-        self.stat_values: dict[str, tk.Label] = {}
-        self.stat_subs: dict[str, tk.Label] = {}
-        definitions = [
-            ("monitor", "监控房间", "全部直播间", "#7CBBFF"),
-            ("live", "正在直播", "当前开播中", GREEN),
-            ("recording", "正在录制", "录制任务进行中", ACCENT),
-            ("files", "录制文件", "本次累计 0 B", "#C7A5FF"),
-        ]
-        for index, (key, title, subtitle, accent) in enumerate(definitions):
-            card = tk.Frame(
-                stats, bg=CARD, highlightbackground=BORDER, highlightthickness=1
-            )
-            card.grid(
-                row=0,
-                column=index,
-                sticky="nsew",
-                padx=(0 if index == 0 else 6, 0 if index == 3 else 6),
-            )
-            inner = tk.Frame(card, bg=CARD)
-            inner.pack(fill="x", padx=14, pady=12)
-            top = tk.Frame(inner, bg=CARD)
-            top.pack(fill="x")
-            tk.Label(
-                top, text="●", bg=CARD, fg=accent, font=(FONT_FAMILY, 9)
-            ).pack(side="left")
-            tk.Label(
-                top, text=title, bg=CARD, fg=MUTED, font=font(9)
-            ).pack(side="left", padx=(5, 0))
-            value = tk.Label(
-                inner, text="—", bg=CARD, fg=TEXT, font=font(20, "bold"), anchor="w"
-            )
-            value.pack(fill="x", pady=(2, 0))
-            sub = tk.Label(
-                inner, text=subtitle, bg=CARD, fg=MUTED, font=font(9), anchor="w"
-            )
-            sub.pack(fill="x")
-            self.stat_values[key] = value
-            self.stat_subs[key] = sub
+    def _clear(self, *_):
+        self.filter.current(0)
+        self.query.set("")
+        self._prompt()
 
-        self.scroll = ScrollableFrame(self, bg=BG)
-        self.scroll.pack(fill="both", expand=True, padx=18, pady=(4, 12))
+    def _matches(self, room):
+        keyword = self.query.get().strip().casefold()
+        if keyword and keyword not in " ".join(str(room.get(k) or "") for k in ("streamer", "room_id", "title")).casefold():
+            return False
+        return (True, room.get("live_status") in ("live", "replay"), room.get("is_recording"),
+                room.get("live_status") == "offline", room.get("status") == "error")[self.filter.current()]
 
-    # --------------------------------------------------------------- searching
-    def _on_search_focus_in(self, _event: tk.Event) -> None:
-        if self._search_placeholder_active:
-            self.search_entry.delete(0, "end")
-            self.search_entry.configure(fg=TEXT)
-            self._search_placeholder_active = False
-
-    def _on_search_focus_out(self, _event: tk.Event) -> None:
-        if not self.search_entry.get().strip():
-            self.search_entry.insert(0, self._placeholder)
-            self.search_entry.configure(fg=MUTED)
-            self._search_placeholder_active = True
-            if self._search:
-                self._search = ""
-                self._schedule_filter_apply()
-
-    def _on_search_key(self, _event: tk.Event) -> None:
-        self._schedule_filter_apply()
-
-    def _on_search_escape(self, _event: tk.Event) -> str:
-        if self._search_placeholder_active:
-            return "break"
-        self.search_entry.delete(0, "end")
-        self._search = ""
-        self._schedule_filter_apply()
-        return "break"
-
-    def _current_search(self) -> str:
-        if self._search_placeholder_active:
-            return ""
-        return self.search_entry.get().strip().lower()
-
-    def _schedule_filter_apply(self) -> None:
-        if self._apply_after is not None:
-            try:
-                self.after_cancel(self._apply_after)
-            except Exception:  # noqa: BLE001
-                pass
-        self._apply_after = self.after(120, self._apply_filter)
-
-    def _apply_filter(self) -> None:
-        self._apply_after = None
-        self._search = self._current_search()
-        self._sync_layout(list(self._rooms_by_id.values()))
-
-    def _set_filter(self, key: str) -> None:
-        if self._filter == key:
-            return
-        self._filter = key
-        self._style_filter_buttons()
-        self._sync_layout(list(self._rooms_by_id.values()))
-
-    def _style_filter_buttons(self) -> None:
-        for key, button in self.filter_buttons.items():
-            if key == self._filter:
-                button.configure(
-                    bg=ACCENT, fg=ACCENT_TEXT, activebackground="#FFA13F"
-                )
-            else:
-                button.configure(
-                    bg=CARD, fg=TEXT_SOFT, activebackground=CARD_HOVER
-                )
-
-    def _clear_filters(self) -> None:
-        self._filter = "all"
-        self.search_entry.delete(0, "end")
-        self.search_entry.insert(0, self._placeholder)
-        self.search_entry.configure(fg=MUTED)
-        self._search_placeholder_active = True
-        self._search = ""
-        self._style_filter_buttons()
-        self._sync_layout(list(self._rooms_by_id.values()))
-
-    # ------------------------------------------------------------------ refresh
-    def _refresh(self) -> None:
+    def _refresh(self):
         try:
             self.manager.refresh()
-        except Exception as exc:  # noqa: BLE001
-            messagebox.showerror("刷新失败", str(exc), parent=self.winfo_toplevel())
+        except Exception as exc:
+            messagebox.showerror("刷新失败", str(exc), parent=self)
             return
+        self.last_check = 0
         self.refresh_btn.configure(state="disabled", text="刷新中…")
+        self.after(1000, lambda: self.refresh_btn.configure(state="normal", text="刷新全部"))
         self.app.request_snapshot()
-        self.after(900, self._refresh_done)
-        self.after(1800, self.app.request_snapshot)
 
-    def _refresh_done(self) -> None:
-        try:
-            if self.refresh_btn.winfo_exists():
-                self.refresh_btn.configure(state="normal", text="刷新全部")
-        except tk.TclError:
-            pass
+    def _select(self, key):
+        self.selected_id = key
+        self._sync()
 
-    # ------------------------------------------------------------------ filter
-    def _matches(self, room: dict[str, Any]) -> bool:
-        keyword = self._search
-        if keyword:
-            haystack = " ".join(
-                str(room.get(key) or "") for key in ("streamer", "room_id", "title")
-            ).lower()
-            if keyword not in haystack:
-                return False
-        if self._filter == "all":
-            return True
-        if self._filter == "live":
-            return bool(room.get("is_live")) or str(room.get("live_status")) in (
-                "live",
-                "replay",
-            )
-        if self._filter == "recording":
-            return bool(room.get("is_recording"))
-        if self._filter == "offline":
-            return str(room.get("live_status")) == "offline"
-        if self._filter == "error":
-            return str(room.get("status")) == "error"
-        return True
+    def _row(self, key, index):
+        if key not in self.rows:
+            c = tk.Canvas(self.scroll.inner, height=max(68, int(self.winfo_fpixels(".60i"))),
+                          width=1, bg=ui.SURFACE, bd=0, highlightthickness=0, cursor="hand2", takefocus=True)
+            for event in ("<Button-1>", "<Return>", "<space>"):
+                c.bind(event, lambda _, k=key: self._select(k))
+            c.bind("<Configure>", lambda _, k=key: self._paint_row(k))
+            c.bind("<FocusIn>", lambda _, k=key: self._select(k))
+            c.bind("<Double-Button-1>", lambda _, k=key: self.app.open_edit_dialog(k))
+            self.rows[key] = c
+        c = self.rows[key]
+        if getattr(c, "index", None) != index or not c.winfo_manager():
+            c.grid(row=index, column=0, sticky="ew", padx=(0, 8))
+            c.index = index
+        self._paint_row(key)
 
-    # ------------------------------------------------------------------- layout
-    def _render_empty(self, mode: str) -> None:
-        if self._empty_mode == mode and self._empty_frame is not None:
+    def _art(self, key):
+        cached = self.covers.get(key)
+        if cached and cached[0] == self.rooms[key].get("cover_url") and cached[1]:
+            return cached[1]
+        return landscape(sum(map(ord, key)) % len(SKIES))
+
+    def _paint_row(self, key):
+        if key not in self.rooms or key not in self.rows:
             return
-        self._empty_mode = mode
-        if self._empty_frame is not None:
-            self._empty_frame.destroy()
-        frame = tk.Frame(self.scroll.inner, bg=BG)
-        self._empty_frame = frame
-        content = tk.Frame(frame, bg=BG)
-        content.pack(pady=64)
-        logo_path = resource_path("assets/icon.png")
-        try:
-            from PIL import Image, ImageTk
-
-            with Image.open(logo_path) as source:
-                logo = source.convert("RGBA").resize(
-                    (76, 76), Image.Resampling.LANCZOS
-                )
-            self._empty_logo = ImageTk.PhotoImage(logo)
-            tk.Label(content, image=self._empty_logo, bg=BG).pack()
-        except Exception:  # noqa: BLE001
-            tk.Label(content, text="拾流", bg=BG, fg=TEXT, font=font(18, "bold")).pack()
-        if mode == "no_rooms":
-            headline = "还没有添加直播间"
-            detail = "添加一个直播间，开播后会自动为你录制。"
-            button_text = "添加第一个直播间"
-            command = self.app.open_add_dialog
-        else:
-            headline = "没有匹配的直播间"
-            detail = "换一个搜索关键词，或者清除当前筛选条件。"
-            button_text = "清除筛选"
-            command = self._clear_filters
-        tk.Label(
-            content, text=headline, bg=BG, fg=TEXT, font=font(15, "bold")
-        ).pack(pady=(14, 0))
-        tk.Label(
-            content, text=detail, bg=BG, fg=MUTED, font=font(10)
-        ).pack(pady=(6, 0))
-        ttk.Button(
-            content, text=button_text, style="Accent.TButton", command=command
-        ).pack(pady=(16, 0))
-
-    def _sync_layout(self, rooms: list[dict[str, Any]]) -> None:
-        rooms = list(rooms)
-        room_ids = [str(room.get("room_id") or "") for room in rooms]
-        id_set = set(room_ids)
-        for rid in list(self.cards):
-            if rid not in id_set:
-                card = self.cards.pop(rid)
-                card.outer.destroy()
-        settings = self._snapshot.get("settings") or {}
-        for room in rooms:
-            rid = str(room.get("room_id") or "")
-            if rid and rid not in self.cards:
-                self.cards[rid] = RoomCard(self.scroll.inner, self.app, room, settings)
-            if rid in self.cards:
-                self.cards[rid].update(room, settings)
-
-        visible = [
-            str(room.get("room_id") or "")
-            for room in rooms
-            if self._matches(room)
-        ]
-        empty_mode = "none" if visible else ("no_rooms" if not rooms else "no_matches")
-        sig = (tuple(room_ids), tuple(visible), empty_mode)
-        if sig == self._layout_sig:
+        c = self.rows[key]
+        w, h = c.winfo_width(), c.winfo_height()
+        if w < 100:
             return
-        self._layout_sig = sig
-        for card in self.cards.values():
-            card.outer.pack_forget()
-        if self._empty_frame is not None:
-            self._empty_frame.pack_forget()
-        for rid in visible:
-            card = self.cards.get(rid)
-            if card is not None:
-                card.outer.pack(fill="x", padx=4, pady=5)
-        if empty_mode != "none":
-            self._render_empty(empty_mode)
-            if self._empty_frame is not None:
-                self._empty_frame.pack(fill="x", pady=(40, 10))
+        selected = key == self.selected_id
+        room = self.rooms[key]
+        status, color = room_status(room)
+        source = self._art(key)
+        name = room.get("streamer") or key
+        signature = (w, h, selected, status, color, name, id(source), ui.CARD)
+        if getattr(c, "signature", None) == signature:
+            return
+        c.signature = signature
+        c.delete("all")
+        if selected:
+            border = Image.new("RGB", (w, h-4), ui.BORDER)
+            bg = rounded(border, border.size, 13)
+            inside = rounded(Image.new("RGB", (w-2, h-6), ui.CARD), (w-2, h-6), 12)
+            bg.paste(inside, (1, 1), inside)
+            c.card = ImageTk.PhotoImage(bg)
+            c.create_image(0, 2, anchor="nw", image=c.card)
+        c.photo = ImageTk.PhotoImage(rounded(source, (50, 43), 9))
+        c.create_image(11, h/2, anchor="w", image=c.photo)
+        limit = max(8, int((w-154) / (self.winfo_fpixels("1i")/12)))
+        lift = max(10, int(self.winfo_fpixels("0.10i")))
+        c.create_text(71, h/2-lift, text=truncate(name, limit), fill=ui.TEXT, font=font(10, "bold"), anchor="w")
+        c.create_text(71, h/2+lift+1, text=platform(room), fill=ui.MUTED, font=font(9), anchor="w")
+        c.create_text(w-10, h/2, text="• " + status, fill=color, font=font(9), anchor="e")
 
-    # --------------------------------------------------------------- snapshots
-    def _update_stats(self, snapshot: dict[str, Any]) -> None:
+    def _sync(self, *_):
+        visible = [k for k, v in self.rooms.items() if self._matches(v)]
+        if self.selected_id not in visible:
+            self.selected_id = visible[0] if visible else None
+            self.scroll.scroll_to_top()
+        key = self.selected_id
+        for k in list(self.rows):
+            if k not in self.rooms:
+                self.rows.pop(k).destroy()
+                self.samples.pop(k, None)
+                self.reading_times.pop(k, None)
+                self.covers.pop(k, None)
+            elif k not in visible:
+                self.rows[k].grid_remove()
+        for index, k in enumerate(visible):
+            self._row(k, index)
+        if self.detail and self.detail.data["room_id"] != key:
+            self.detail.outer.destroy()
+            self.detail = None
+        if not key:
+            filtered = bool(self.rooms)
+            self.headline.configure(text="没有匹配的直播间" if filtered else "添加第一个直播间")
+            self.hint.configure(text="试试其他房间号或主播名" if filtered else "粘贴直播间链接，选择全程录制或仅在跳舞时录制。")
+            self.cta.configure(text="清除筛选" if filtered else "＋  添加直播间",
+                               command=self._clear if filtered else self.app.open_add_dialog)
+            self.empty.place(relx=.5, rely=.48, anchor="center")
+            return
+        self.empty.place_forget()
+        settings = self.snapshot.get("settings", {})
+        if not self.detail:
+            self.detail = RoomCard(self.main, self.app, self.rooms[key], settings)
+            self.detail.outer.pack(fill="both", expand=True)
+            self.detail.show_latest(None)
+            self.last_check = 0
+        self.detail.art = self._art(key)
+        self.detail.samples = self.samples.get(key, ())
+        self.detail.update(self.rooms[key], settings)
+        self._load_assets([key] + [k for k in visible if k != key])
+
+    def _load_assets(self, keys):
+        # Bounded concurrency, no extra stream connection. A failed cover falls back to artwork.
+        for key in keys:
+            if len(self.loading) >= 2:
+                break
+            url = self.rooms[key].get("cover_url")
+            cached = self.covers.get(key)
+            if not url or key in self.loading or (cached and cached[0] == url):
+                continue
+            self.loading.add(key)
+            def fetch(k=key, u=url):
+                try:
+                    image = load_cover(self.manager, u)
+                except Exception:
+                    image = None
+                self.inbox.put(("cover", k, (u, image)))
+            threading.Thread(target=fetch, name="room-cover", daemon=True).start()
+
+    def _background_info(self):
+        key = self.selected_id
+        if self.checking or time.monotonic() - self.last_check < 10:
+            return
+        self.checking = True
+        self.last_check = time.monotonic()
+        def work():
+            disk = latest = None
+            try:
+                root = self.manager.record_root()
+                while not root.exists() and root.parent != root:
+                    root = root.parent
+                disk = shutil.disk_usage(root)
+                if key:
+                    latest = self.manager.library.latest(key, self.manager.active_paths())
+            except (OSError, RuntimeError):
+                pass
+            finally:
+                self.inbox.put(("info", key, (disk, latest)))
+        threading.Thread(target=work, daemon=True, name="room-info").start()
+
+    def _receive(self):
+        while not self.inbox.empty():
+            kind, key, data = self.inbox.get_nowait()
+            if kind == "cover":
+                self.loading.discard(key)
+                if key in self.rooms and self.rooms[key].get("cover_url") == data[0]:
+                    self.covers[key] = data
+            else:
+                self.checking = False
+                disk, latest = data
+                self.disk.configure(text=f"可用 {human_size(disk.free)}" if disk else "暂不可用")
+                self.fill.place(relheight=1, relwidth=disk.used/disk.total if disk and disk.total else 0)
+                if self.detail and key == self.selected_id:
+                    self.detail.show_latest(latest)
+                elif key != self.selected_id:
+                    self.last_check = 0
+
+    def apply_snapshot(self, snapshot):
+        rooms = snapshot.get("rooms") or []
         counts = snapshot.get("counts") or {}
         stats = snapshot.get("stats") or {}
-        monitor = int(counts.get("monitor") or 0)
-        live = int(counts.get("live") or 0)
-        recording = int(counts.get("recording") or 0)
-        errors = int(counts.get("error") or 0)
-        files = int(stats.get("files") or 0)
-        total_bytes = float(stats.get("bytes") or 0)
+        if (self.snapshot.get("counts") != counts or self.snapshot.get("stats") != stats
+                or self.snapshot.get("record_root") != snapshot.get("record_root")):
+            self.last_check = 0
+        self.snapshot = snapshot
+        self.rooms = {r["room_id"]: r for r in rooms}
+        for key, room in self.rooms.items():
+            d = room.get("dance") or {}
+            if d.get("running") and d.get("connected"):
+                stamp = d.get("updated_at")
+                if not stamp or self.reading_times.get(key) != stamp:
+                    self.samples.setdefault(key, deque(maxlen=57)).append(d.get("score", 0))
+                    self.reading_times[key] = stamp
+            else:
+                self.samples.pop(key, None)
+                self.reading_times.pop(key, None)
+        if not self.visible:
+            return
+        self.count.configure(text=f"直播间   {len(rooms)}")
+        self.live.configure(text=f"{counts.get('live', 0)} 直播   ·   {counts.get('recording', 0)} 录制中")
+        self.stats.configure(text=f"本次 {stats.get('files', 0)} 份  ·  {human_size(stats.get('bytes') or 0)}")
+        self._receive()
+        self._sync()
+        self._background_info()
 
-        self.stat_values["monitor"].configure(text=str(monitor))
-        self.stat_values["live"].configure(text=str(live))
-        self.stat_values["recording"].configure(text=str(recording))
-        self.stat_values["files"].configure(text=str(files))
-        self.stat_subs["files"].configure(text=f"本次累计 {human_size(total_bytes)}")
-        if errors:
-            self.stat_subs["monitor"].configure(text=f"{errors} 个异常", fg=RED)
-        else:
-            self.stat_subs["monitor"].configure(text="全部直播间", fg=MUTED)
-        self.filter_buttons["error"].configure(
-            text=f"异常 {errors}" if errors else "异常"
-        )
+    def apply_theme(self):
+        self._sync()
 
-    def apply_snapshot(self, snapshot: dict[str, Any]) -> None:
-        self._snapshot = snapshot
-        rooms = list(snapshot.get("rooms") or [])
-        self._rooms_by_id = {
-            str(room.get("room_id") or ""): room for room in rooms if room.get("room_id")
-        }
-        self._update_stats(snapshot)
-        self._sync_layout(rooms)
-
-    # ---------------------------------------------------------------- lifecycle
-    def on_show(self) -> None:
+    def on_show(self):
+        self.visible = True
         self.scroll.enable_wheel()
+        self.last_check = 0
+        self.apply_snapshot(self.snapshot)
 
-    def on_hide(self) -> None:
+    def on_hide(self):
+        self.visible = False
         self.scroll.disable_wheel()

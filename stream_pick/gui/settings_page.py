@@ -24,21 +24,7 @@ from ..naming import (
     make_segment_path,
 )
 from ..winstartup import set_launch_at_startup
-from .theme import (
-    ACCENT,
-    BG,
-    BORDER,
-    CARD,
-    FIELD,
-    GREEN,
-    MUTED,
-    RED,
-    TEXT,
-    TEXT_SOFT,
-    YELLOW,
-    font,
-    mono,
-)
+from .theme import ui, font, mono
 from .widgets import ScrollableFrame, open_path, truncate
 
 FORMAT_OPTIONS: list[tuple[str, str]] = [
@@ -78,7 +64,7 @@ FILENAME_FIELDS = {"room_id", "streamer", "title", "start_time", "date", "time",
 
 class SettingsPage(tk.Frame):
     def __init__(self, parent: tk.Misc, app: Any) -> None:
-        super().__init__(parent, bg=BG)
+        super().__init__(parent, bg=ui.BG)
         self.app = app
         self.manager = app.manager
         self._settings = self.manager.get_settings()
@@ -93,7 +79,7 @@ class SettingsPage(tk.Frame):
             var.trace_add("write", self._update_template_preview)
         self._refresh_choice_values()
         self._update_template_preview()
-        self._set_status("修改设置后点击“保存设置”生效。", MUTED)
+        self._set_status("修改设置后点击“保存设置”生效。", ui.MUTED)
 
     # --------------------------------------------------------------- variables
     def _create_vars(self, settings: GlobalSettings) -> None:
@@ -158,23 +144,23 @@ class SettingsPage(tk.Frame):
 
     # ------------------------------------------------------------------- build
     def _build(self) -> None:
-        header = tk.Frame(self, bg=BG)
+        header = tk.Frame(self, bg=ui.BG)
         header.pack(fill="x", padx=28, pady=(22, 8))
         tk.Label(
-            header, text="设置", bg=BG, fg=TEXT, font=font(20, "bold"), anchor="w"
+            header, text="设置", bg=ui.BG, fg=ui.TEXT, font=font(20, "bold"), anchor="w"
         ).pack(fill="x")
         tk.Label(
             header,
             text="调整录制、命名与运行选项。修改完成后点击底部“保存设置”。",
-            bg=BG,
-            fg=MUTED,
+            bg=ui.BG,
+            fg=ui.MUTED,
             font=font(9),
             anchor="w",
         ).pack(fill="x", pady=(4, 0))
 
         self._build_save_bar()
 
-        self.scroll = ScrollableFrame(self, bg=BG)
+        self.scroll = ScrollableFrame(self, bg=ui.BG)
         self.scroll.pack(fill="both", expand=True)
         inner = self.scroll.inner
 
@@ -186,12 +172,12 @@ class SettingsPage(tk.Frame):
         self._build_window_section(inner)
         self._build_paths_section(inner)
 
-        tk.Frame(inner, bg=BG, height=16).pack(fill="x")
+        tk.Frame(inner, bg=ui.BG, height=16).pack(fill="x")
 
     def _build_save_bar(self) -> None:
-        bar = tk.Frame(self, bg=CARD, highlightbackground=BORDER, highlightthickness=1)
+        bar = tk.Frame(self, bg=ui.CARD, highlightbackground=ui.BORDER, highlightthickness=1)
         bar.pack(side="bottom", fill="x", padx=28, pady=(10, 16))
-        row = tk.Frame(bar, bg=CARD)
+        row = tk.Frame(bar, bg=ui.CARD)
         row.pack(fill="x", padx=16, pady=12)
 
         self.save_button = ttk.Button(
@@ -205,8 +191,8 @@ class SettingsPage(tk.Frame):
         self.status_label = tk.Label(
             row,
             text="",
-            bg=CARD,
-            fg=MUTED,
+            bg=ui.CARD,
+            fg=ui.MUTED,
             font=font(9),
             anchor="w",
             justify="left",
@@ -215,24 +201,24 @@ class SettingsPage(tk.Frame):
         self.status_label.pack(side="left", fill="x", expand=True, padx=(0, 12))
 
     def _section(self, parent: tk.Misc, title: str, subtitle: str) -> tk.Frame:
-        wrap = tk.Frame(parent, bg=BG)
+        wrap = tk.Frame(parent, bg=ui.BG)
         wrap.pack(fill="x", padx=28, pady=(10, 0))
         tk.Label(
-            wrap, text=title, bg=BG, fg=TEXT, font=font(12, "bold"), anchor="w"
+            wrap, text=title, bg=ui.BG, fg=ui.TEXT, font=font(12, "bold"), anchor="w"
         ).pack(fill="x")
         tk.Label(
             wrap,
             text=subtitle,
-            bg=BG,
-            fg=MUTED,
+            bg=ui.BG,
+            fg=ui.MUTED,
             font=font(9),
             anchor="w",
             justify="left",
             wraplength=760,
         ).pack(fill="x", pady=(2, 7))
-        card = tk.Frame(wrap, bg=CARD, highlightbackground=BORDER, highlightthickness=1)
+        card = tk.Frame(wrap, bg=ui.CARD, highlightbackground=ui.BORDER, highlightthickness=1)
         card.pack(fill="x")
-        body = tk.Frame(card, bg=CARD)
+        body = tk.Frame(card, bg=ui.CARD)
         body.pack(fill="x", padx=18, pady=11)
         body.grid_columnconfigure(1, weight=1)
         return body
@@ -240,9 +226,9 @@ class SettingsPage(tk.Frame):
     @staticmethod
     def _control(body: tk.Frame, row: int, label: str) -> tk.Frame:
         tk.Label(
-            body, text=label, bg=CARD, fg=TEXT_SOFT, font=font(10), anchor="w"
+            body, text=label, bg=ui.CARD, fg=ui.TEXT_SOFT, font=font(10), anchor="w"
         ).grid(row=row, column=0, sticky="nw", padx=(0, 18), pady=7)
-        ctrl = tk.Frame(body, bg=CARD)
+        ctrl = tk.Frame(body, bg=ui.CARD)
         ctrl.grid(row=row, column=1, sticky="ew", pady=7)
         return ctrl
 
@@ -251,8 +237,8 @@ class SettingsPage(tk.Frame):
         tk.Label(
             body,
             text=text,
-            bg=CARD,
-            fg=MUTED,
+            bg=ui.CARD,
+            fg=ui.MUTED,
             font=font(9),
             anchor="w",
             justify="left",
@@ -293,7 +279,7 @@ class SettingsPage(tk.Frame):
             side="left"
         )
         tk.Label(
-            ctrl, text="分钟（0 表示不限制）", bg=CARD, fg=MUTED, font=font(9)
+            ctrl, text="分钟（0 表示不限制）", bg=ui.CARD, fg=ui.MUTED, font=font(9)
         ).pack(side="left", padx=(8, 0))
 
         ctrl = self._control(body, 5, "单文件大小上限")
@@ -301,7 +287,7 @@ class SettingsPage(tk.Frame):
             side="left"
         )
         tk.Label(
-            ctrl, text="MB（0 表示不限制）", bg=CARD, fg=MUTED, font=font(9)
+            ctrl, text="MB（0 表示不限制）", bg=ui.CARD, fg=ui.MUTED, font=font(9)
         ).pack(side="left", padx=(8, 0))
         self._hint(body, 6, "达到任一上限后自动切分为下一个分段文件，直播不会中断。")
 
@@ -348,7 +334,7 @@ class SettingsPage(tk.Frame):
         ttk.Entry(
             ctrl, textvariable=self.var_dance_start_seconds, width=9, font=font(10)
         ).pack(side="left")
-        tk.Label(ctrl, text="秒（2–60）", bg=CARD, fg=MUTED, font=font(9)).pack(
+        tk.Label(ctrl, text="秒（2–60）", bg=ui.CARD, fg=ui.MUTED, font=font(9)).pack(
             side="left", padx=(8, 0)
         )
         self._hint(
@@ -361,7 +347,7 @@ class SettingsPage(tk.Frame):
         ttk.Entry(
             ctrl, textvariable=self.var_dance_stop_seconds, width=9, font=font(10)
         ).pack(side="left")
-        tk.Label(ctrl, text="秒（5–300）", bg=CARD, fg=MUTED, font=font(9)).pack(
+        tk.Label(ctrl, text="秒（5–300）", bg=ui.CARD, fg=ui.MUTED, font=font(9)).pack(
             side="left", padx=(8, 0)
         )
         self._hint(
@@ -373,11 +359,11 @@ class SettingsPage(tk.Frame):
 
         ctrl = self._control(body, 6, "开场预录")
         ttk.Entry(ctrl, textvariable=self.var_pre_roll, width=9).pack(side="left")
-        tk.Label(ctrl, text="秒（0–30，0 关闭）", bg=CARD, fg=MUTED, font=font(9)).pack(side="left", padx=8)
+        tk.Label(ctrl, text="秒（0–30，0 关闭）", bg=ui.CARD, fg=ui.MUTED, font=font(9)).pack(side="left", padx=8)
         self._hint(body, 7, "仅跳舞模式。每个房间最多占用 32 MB 内存，确认开录后另存低画质预录 TS，实际时长受码率和关键帧影响。")
         ctrl = self._control(body, 8, "磁盘预留空间")
         ttk.Entry(ctrl, textvariable=self.var_min_free, width=9).pack(side="left")
-        tk.Label(ctrl, text="MB（所有模式，0 关闭）", bg=CARD, fg=MUTED, font=font(9)).pack(side="left", padx=8)
+        tk.Label(ctrl, text="MB（所有模式，0 关闭）", bg=ui.CARD, fg=ui.MUTED, font=font(9)).pack(side="left", padx=8)
         self._hint(body, 9, "低于预留空间时停止写入并定期重试，不会自动删除录播。")
 
     def _build_naming_section(self, parent: tk.Misc) -> None:
@@ -402,8 +388,8 @@ class SettingsPage(tk.Frame):
         self.preview_label = tk.Label(
             ctrl,
             text="",
-            bg=CARD,
-            fg=TEXT_SOFT,
+            bg=ui.CARD,
+            fg=ui.TEXT_SOFT,
             font=mono(9),
             anchor="w",
             justify="left",
@@ -450,7 +436,7 @@ class SettingsPage(tk.Frame):
         ttk.Entry(ctrl, textvariable=self.var_poll_interval, width=9, font=font(10)).pack(
             side="left"
         )
-        tk.Label(ctrl, text="秒（3–3600）", bg=CARD, fg=MUTED, font=font(9)).pack(
+        tk.Label(ctrl, text="秒（3–3600）", bg=ui.CARD, fg=ui.MUTED, font=font(9)).pack(
             side="left", padx=(8, 0)
         )
 
@@ -458,7 +444,7 @@ class SettingsPage(tk.Frame):
         ttk.Entry(ctrl, textvariable=self.var_reconnect_delay, width=9, font=font(10)).pack(
             side="left"
         )
-        tk.Label(ctrl, text="秒（1–300）", bg=CARD, fg=MUTED, font=font(9)).pack(
+        tk.Label(ctrl, text="秒（1–300）", bg=ui.CARD, fg=ui.MUTED, font=font(9)).pack(
             side="left", padx=(8, 0)
         )
 
@@ -467,7 +453,7 @@ class SettingsPage(tk.Frame):
             side="left"
         )
         tk.Label(
-            ctrl, text="秒（10–600），超过后按断流处理", bg=CARD, fg=MUTED, font=font(9)
+            ctrl, text="秒（10–600），超过后按断流处理", bg=ui.CARD, fg=ui.MUTED, font=font(9)
         ).pack(side="left", padx=(8, 0))
 
         ctrl = self._control(body, 9, "cookies 文件")
@@ -513,8 +499,8 @@ class SettingsPage(tk.Frame):
         self.ffmpeg_status_label = tk.Label(
             ctrl,
             text="尚未检测",
-            bg=CARD,
-            fg=MUTED,
+            bg=ui.CARD,
+            fg=ui.MUTED,
             font=font(9),
             anchor="w",
             justify="left",
@@ -562,7 +548,7 @@ class SettingsPage(tk.Frame):
 
         ctrl = self._control(body, 0, "配置文件")
         self.config_path_label = tk.Label(
-            ctrl, text="", bg=CARD, fg=TEXT_SOFT, font=mono(9), anchor="w"
+            ctrl, text="", bg=ui.CARD, fg=ui.TEXT_SOFT, font=mono(9), anchor="w"
         )
         self.config_path_label.pack(side="left", fill="x", expand=True)
         ttk.Button(
@@ -571,20 +557,20 @@ class SettingsPage(tk.Frame):
 
         ctrl = self._control(body, 1, "日志目录")
         self.log_path_label = tk.Label(
-            ctrl, text="", bg=CARD, fg=TEXT_SOFT, font=mono(9), anchor="w"
+            ctrl, text="", bg=ui.CARD, fg=ui.TEXT_SOFT, font=mono(9), anchor="w"
         )
         self.log_path_label.pack(side="left", fill="x", expand=True)
         ttk.Button(
             ctrl, text="打开目录", style="TinyGhost.TButton", command=self._open_logs
         ).pack(side="left", padx=(8, 0))
 
-        foot = tk.Frame(parent, bg=BG)
+        foot = tk.Frame(parent, bg=ui.BG)
         foot.pack(fill="x", padx=28, pady=(14, 0))
         tk.Label(
             foot,
             text=f"StreamPick v{__version__} · 本地录制，所有文件都保存在本机。",
-            bg=BG,
-            fg=MUTED,
+            bg=ui.BG,
+            fg=ui.MUTED,
             font=font(9),
             anchor="w",
         ).pack(fill="x")
@@ -716,8 +702,8 @@ class SettingsPage(tk.Frame):
         open_path(self._log_dir())
 
     # ---------------------------------------------------------------- actions
-    def _set_status(self, text: str, color: str = MUTED) -> None:
-        self.status_label.configure(text=text, fg=color)
+    def _set_status(self, text: str, color: str | None = None) -> None:
+        self.status_label.configure(text=text, fg=color or ui.MUTED)
 
     def _parse_int(self, var: tk.StringVar, name: str, minimum: int, maximum: int) -> int:
         raw = var.get().strip()
@@ -813,7 +799,7 @@ class SettingsPage(tk.Frame):
         try:
             settings = self._collect_settings()
         except ValueError as exc:
-            self._set_status(f"保存失败：{exc}", RED)
+            self._set_status(f"保存失败：{exc}", ui.RED)
             self.bell()
             return
 
@@ -821,7 +807,7 @@ class SettingsPage(tk.Frame):
         try:
             set_launch_at_startup(settings.launch_at_startup)
         except Exception as exc:  # noqa: BLE001
-            self._set_status(f"保存失败：无法更新开机启动项（{exc}）", RED)
+            self._set_status(f"保存失败：无法更新开机启动项（{exc}）", ui.RED)
             return
 
         try:
@@ -831,12 +817,12 @@ class SettingsPage(tk.Frame):
                 set_launch_at_startup(previous.launch_at_startup)
             except Exception:  # noqa: BLE001
                 pass
-            self._set_status(f"保存失败：{exc}", RED)
+            self._set_status(f"保存失败：{exc}", ui.RED)
             return
 
         self._settings = settings
         self._refresh_choice_values()
-        self._set_status("设置已保存，新的参数会应用到后续录制与开播检查。", GREEN)
+        self._set_status("设置已保存，新的参数会应用到后续录制与开播检查。", ui.GREEN)
         try:
             self.app.request_snapshot()
         except Exception:  # noqa: BLE001
@@ -880,7 +866,7 @@ class SettingsPage(tk.Frame):
         self.var_notify.set(defaults.notify)
         self.var_launch_at_startup.set(defaults.launch_at_startup)
         self._refresh_choice_values()
-        self._set_status("已填入默认值，点击“保存设置”后生效。", YELLOW)
+        self._set_status("已填入默认值，点击“保存设置”后生效。", ui.YELLOW)
 
     # ---------------------------------------------------------------- external
     def apply_snapshot(self, snapshot: dict[str, Any]) -> None:
@@ -890,14 +876,14 @@ class SettingsPage(tk.Frame):
         ffmpeg_path = str(snapshot.get("ffmpeg_path") or "")
         if ready and ffmpeg_path:
             self.ffmpeg_status_label.configure(
-                text=f"● 已找到：{truncate(ffmpeg_path, 80)}", fg=GREEN
+                text=f"● 已找到：{truncate(ffmpeg_path, 80)}", fg=ui.GREEN
             )
         elif ready:
-            self.ffmpeg_status_label.configure(text="● 已找到 FFmpeg", fg=GREEN)
+            self.ffmpeg_status_label.configure(text="● 已找到 FFmpeg", fg=ui.GREEN)
         else:
             self.ffmpeg_status_label.configure(
                 text="● 未找到 FFmpeg，请安装后重试，或在上方填写 ffmpeg.exe 的完整路径。",
-                fg=RED,
+                fg=ui.RED,
             )
 
         config_path = str(snapshot.get("config_path") or self.manager.config_path)

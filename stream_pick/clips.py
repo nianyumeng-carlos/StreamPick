@@ -131,9 +131,10 @@ def analyze(ffmpeg, path, media, cancel, report, detector_factory=DanceDetector)
     return samples
 
 
-def preview(ffmpeg, path, t):
+def preview(ffmpeg, path, t, *, small=False):
+    scale = "128:72" if small else "960:540"
     cmd = [str(ffmpeg), "-v", "error", "-nostdin", "-ss", str(max(0, t)), "-i", str(path),
-           "-frames:v", "1", "-vf", "scale=400:224:force_original_aspect_ratio=decrease",
+           "-frames:v", "1", "-vf", f"scale={scale}:force_original_aspect_ratio=decrease",
            "-f", "image2pipe", "-c:v", "png", "pipe:1"]
     return subprocess.run(cmd, capture_output=True, timeout=15, creationflags=HIDDEN).stdout
 

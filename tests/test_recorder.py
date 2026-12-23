@@ -8,6 +8,7 @@ from pathlib import Path
 from stream_pick.models import SegmentResult
 from stream_pick.recorder import (
     RecorderSession,
+    _same_segment,
     build_concat_command,
     build_ffmpeg_command,
     group_reconnect_segments,
@@ -110,6 +111,17 @@ class ReconnectMergeTests(unittest.TestCase):
             make_segment(2, "stop", quality="超清"),
         ])
         self.assertEqual([[s.part for s in group] for group in groups], [[1], [2]])
+
+    def test_reading_segment_only_updates_access_time(self):
+        fields = dict(st_dev=1, st_ino=10, st_size=1024, st_mtime_ns=30, st_ctime_ns=10,
+                      st_nlink=1, st_mode=33188, st_uid=1, st_gid=1, st_atime_ns=60)
+        before = SimpleNamespace(**fields)
+        after = SimpleNamespace(**{**fields, "st_atime_ns": 2_000_000_000})
+        self.assertTrue(_same_segment(before, after))
+        for field in ("st_ino", "st_dev", "st_size", "st_mtime_ns", "st_ctime_ns", "st_nlink"):
+            with self.subTest(field=field):
+                changed = SimpleNamespace(**{**fields, field: fields[field]+1})
+                self.assertFalse(_same_segment(before, changed))
 
     def test_merge_group_replaces_first_file_and_updates_stats(self) -> None:
         import tempfile

@@ -11,7 +11,7 @@ from pathlib import Path
 from tkinter import ttk
 from typing import Any, Callable
 
-from .theme import BG, BORDER, CARD, CARD_HOVER
+from .theme import ui
 
 
 def display_width(text: str) -> int:
@@ -40,7 +40,7 @@ def truncate(text: Any, limit: int) -> str:
 class ScrollableFrame(tk.Frame):
     """带垂直滚动条的画布容器，内容放在 `.inner` 中。"""
 
-    def __init__(self, parent: tk.Misc, bg: str = BG, **kwargs: Any) -> None:
+    def __init__(self, parent: tk.Misc, bg: str = ui.BG, **kwargs: Any) -> None:
         super().__init__(parent, bg=bg, **kwargs)
         self.canvas = tk.Canvas(self, bg=bg, highlightthickness=0, bd=0)
         self.vbar = ttk.Scrollbar(
@@ -153,7 +153,7 @@ def bind_click_recursive(widget: tk.Misc, callback: Callable[[], None]) -> None:
         bind_click_recursive(child, callback)
 
 
-def hline(parent: tk.Misc, bg: str = BORDER) -> tk.Frame:
+def hline(parent: tk.Misc, bg: str = ui.BORDER) -> tk.Frame:
     return tk.Frame(parent, bg=bg, height=1)
 
 
@@ -163,9 +163,9 @@ class HoverFrame(tk.Frame):
     def __init__(
         self,
         parent: tk.Misc,
-        bg: str = CARD,
-        hover_bg: str = CARD_HOVER,
-        border: str = BORDER,
+        bg: str = ui.CARD,
+        hover_bg: str = ui.CARD_HOVER,
+        border: str = ui.BORDER,
         **kwargs: Any,
     ) -> None:
         super().__init__(

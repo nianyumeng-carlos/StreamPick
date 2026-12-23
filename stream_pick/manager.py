@@ -677,6 +677,7 @@ class RoomWorker(threading.Thread):
             "room_id": self.room_id,
             "streamer": streamer,
             "title": title,
+            "cover_url": info.cover_url if info else "",
             "status": status,
             "live_status": live_status,
             "is_live": bool(info is not None and info.status == "live"),
@@ -1062,6 +1063,15 @@ class RecorderManager:
             workers = list(self._workers.values())
         for worker in workers:
             worker.post_command("stop_manual", {"quiet": True})
+
+    def set_dark_mode(self, dark: bool) -> None:
+        """Persist appearance without waking workers or rechecking FFmpeg."""
+        with self._lock:
+            if self._shutting_down:
+                raise RuntimeError("应用正在退出")
+            settings = replace(self.config.settings, dark_mode=dark)
+            save_config(self.config_path, replace(self.config, settings=settings))
+            self.config.settings = settings
 
     def update_settings(self, settings: GlobalSettings) -> None:
         with self._lock:

@@ -112,6 +112,7 @@ class GlobalSettings:
     filename_template: str = DEFAULT_FILENAME_TEMPLATE
     minimize_to_tray: bool = True
     notify: bool = True
+    dark_mode: bool = False
     launch_at_startup: bool = False
 
     @classmethod
@@ -186,6 +187,7 @@ class GlobalSettings:
             filename_template=filename_template,
             minimize_to_tray=_to_bool(data.get("minimize_to_tray"), defaults.minimize_to_tray),
             notify=_to_bool(data.get("notify"), defaults.notify),
+            dark_mode=_to_bool(data.get("dark_mode"), defaults.dark_mode),
             launch_at_startup=_to_bool(data.get("launch_at_startup"), defaults.launch_at_startup),
         )
 

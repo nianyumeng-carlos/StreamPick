@@ -11,36 +11,47 @@ from datetime import datetime
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
-from PIL import Image, ImageTk
+from PIL import Image, ImageOps, ImageTk
 
 from .. import clips
 from ..library import EXPORT_FOLDER
 from ..media import HIDDEN, available, clock_text, parse_clock, probe
 from ..naming import human_size
-from .theme import (ACCENT, BG, BLUE, BORDER, CARD, CARD_ALT, FIELD, GREEN,
-                    MUTED, RED, TEXT, TEXT_SOFT, font, mono)
+from .artwork import glyph
+from .theme import DARK, ui, font, mono
 from .widgets import open_path, reveal_path, truncate
 
 
+INK = "#101114"
+PANEL = "#1c1d21"
+LILAC = "#aa9bff"
+MINT = "#57d5bf"
+
+
+def short_time(seconds):
+    text = clock_text(seconds)
+    return text[3:] if seconds < 3600 else text
+
+
 def bar(parent, **kw):
-    frame = tk.Frame(parent, bg=BG)
+    frame = tk.Frame(parent, bg=parent["background"])
     frame.pack(fill="x", **kw)
     return frame
 
 
-def label(parent, text="", color=TEXT, size=10, bold=False, **kw):
-    return tk.Label(parent, text=text, bg=parent.cget("background"), fg=color,
+def label(parent, text="", color=None, size=10, bold=False, **kw):
+    return tk.Label(parent, text=text, bg=parent.cget("background"), fg=color or ui.TEXT,
                     font=font(size, "bold" if bold else "normal"), anchor="w", **kw)
 
 
-def button(parent, text, command, side="left", style="TinyGhost.TButton"):
-    btn = ttk.Button(parent, text=text, style=style, command=command)
+def button(parent, text, command, side="left", style="Tab.TButton"):
+    btn = ttk.Button(parent, text=text, style=style, cursor="hand2", command=command)
     btn.pack(side=side, padx=(0, 6))
     return btn
 
 
 def table(parent, columns):
-    frame = tk.Frame(parent, bg=CARD)
+    frame = tk.Frame(parent, bg=ui.CARD)
     frame.pack(fill="both", expand=True)
     tree = ttk.Treeview(frame, columns=[k for k, _ in columns], show="headings",
                         height=3, style="History.Treeview")
@@ -56,7 +67,15 @@ def table(parent, columns):
 
 class Studio(tk.Frame):
     def __init__(self, parent, app):
-        super().__init__(parent, bg=BG, padx=24, pady=18)
+        super().__init__(parent, bg=ui.BG)
+        self.app = app
+        self.frame = None
+        self.start = tk.StringVar()
+        self.end = tk.StringVar()
+        self.strip_cursor = None
+        self.previews = {}
+        self.tile_job = False
+        self.tile_view = None
         self.manager = app.manager
         self.library = app.manager.library
         self.messages = queue.Queue()
@@ -68,16 +87,16 @@ class Studio(tk.Frame):
         self.rows = []
         self.ranges = []
         self.cursor = 0.
-        self.history = tk.Frame(self, bg=BG)
-        self.editor = tk.Frame(self, bg=BG)
+        self.history = tk.Frame(self, bg=ui.CARD, padx=26, pady=18)
+        self.editor = tk.Frame(self, bg=INK)
         self._history_ui()
         self._editor_ui()
-        foot = bar(self, side="bottom", pady=(8, 0))
+        self.foot = foot = bar(self, side="bottom", padx=16, pady=6)
         self.abort = button(foot, "取消任务", self.cancel.set, "right")
         self.abort.configure(state="disabled")
         self.progress = ttk.Progressbar(foot, length=110, maximum=1.)
-        self.progress.pack(side="right", padx=10)
-        self.note = label(foot, color=MUTED, size=9, width=1)
+        self.abort.pack_forget()
+        self.note = label(foot, color=ui.MUTED, size=9, width=1)
         self.note.pack(fill="x", expand=True)
         self.history.pack(fill="both", expand=True)
         self.timer = self.after(90, self._poll)
@@ -88,22 +107,26 @@ class Studio(tk.Frame):
             self.cancel.set()
             self.after_cancel(self.timer)
 
-    def _history_ui(self):
+    def apply_theme(self):
         style = ttk.Style(self)
-        style.configure("History.Treeview", background=CARD, foreground=TEXT_SOFT,
-                        fieldbackground=CARD, rowheight=34, borderwidth=0, font=font(9))
-        style.configure("History.Treeview.Heading", background=CARD_ALT, foreground=MUTED,
+        style.configure("History.Treeview", background=ui.CARD, foreground=ui.TEXT_SOFT,
+                        fieldbackground=ui.CARD, rowheight=44, borderwidth=0, font=font(9))
+        style.configure("History.Treeview.Heading", background=ui.CARD_ALT, foreground=ui.MUTED,
                         padding=(4, 7), font=font(9, "bold"))
-        style.map("History.Treeview", background=[("selected", "#394354")],
-                  foreground=[("selected", TEXT)])
+        style.map("History.Treeview", background=[("selected", ui.SELECTED)],
+                  foreground=[("selected", ui.TEXT)])
+        style.map("History.Treeview.Heading", background=[("active", ui.CARD_HOVER)])
+
+    def _history_ui(self):
+        self.apply_theme()
         head = bar(self.history)
-        label(head, "录制历史", size=18, bold=True).pack(side="left")
-        button(head, "打开本地视频", self._import, "right", "Accent.TButton")
+        label(head, "录播库", size=18, bold=True).pack(side="left")
+        button(head, "打开本地视频", self._import, "right", "Primary.TButton")
         button(head, "扫描录制目录", lambda: self.refresh(True), "right")
-        self.stats = label(self.history, color=MUTED)
+        self.stats = label(self.history, color=ui.MUTED)
         self.stats.pack(fill="x", pady=(4, 16))
         tools = bar(self.history, pady=(0, 10))
-        label(tools, "搜索", TEXT_SOFT).pack(side="left", padx=(0, 8))
+        label(tools, "搜索", ui.TEXT_SOFT).pack(side="left", padx=(0, 8))
         self.query = tk.StringVar()
         ttk.Entry(tools, width=26, textvariable=self.query).pack(side="left")
         self.filter = tk.StringVar(value="全部录制")
@@ -114,116 +137,210 @@ class Studio(tk.Frame):
         button(tools, "刷新", self.refresh, "right")
         button(tools, "打开录制目录", lambda: open_path(self.manager.record_root()), "right")
         self.tree = table(self.history, [("收藏", 52), ("视频 / 主播", 0),
-                                        ("录制时间", 140), ("大小", 92), ("时间轴", 78), ("反馈", 86)])
+                                        ("录制时间", max(140, int(self.winfo_fpixels("1.4i")))), ("大小", 98), ("时间轴", 78), ("反馈", 86)])
         self.tree.configure(selectmode="browse")
         self.tree.bind("<Double-1>", lambda _: self._selected(self._open))
         self.tree.bind("<Return>", lambda _: self._selected(self._open))
         self.tree.bind("<<TreeviewSelect>>", self._select_feedback)
-        self.empty = label(self.tree.master, "暂无记录，点击「扫描录制目录」或打开本地视频", MUTED)
+        self.empty = label(self.tree.master, "暂无记录，点击「扫描录制目录」或打开本地视频", ui.MUTED)
         actions = bar(self.history, pady=(14, 0))
-        button(actions, "智能切片  →", lambda: self._selected(self._open), "right", "Accent.TButton")
+        button(actions, "智能切片  →", lambda: self._selected(self._open), "right", "Primary.TButton")
         button(actions, "播放", lambda: self._selected(lambda p: os.startfile(str(p))))
         button(actions, "定位", lambda: self._selected(reveal_path))
         button(actions, "收藏 / 取消", self._favorite)
-        label(actions, "识别反馈", MUTED, 9).pack(side="left", padx=6)
+        label(actions, "识别反馈", ui.MUTED, 9).pack(side="left", padx=6)
         self.feedback = ttk.Combobox(actions, width=11, state="readonly",
                                      values=("未标记", "正确", "误录", "聊天", "吃饭", "轮播", "多人舞蹈", "开头遗漏"))
         self.feedback.pack(side="left")
         self.feedback.bind("<<ComboboxSelected>>", self._feedback)
 
     def _editor_ui(self):
-        head = bar(self.editor, pady=(0, 10))
-        button(head, "‹  历史", self._back)
-        label(head, "智能切片", size=15, bold=True).pack(side="left", padx=(4, 12))
-        button(head, "分析原片", self._analyze, "right", "Accent.TButton")
-        self.title = label(head, color=MUTED, size=9, width=1)
-        self.title.pack(fill="x", expand=True)
-        params = bar(self.editor, pady=(0, 10))
-        self.params = []
-        for name, value in (("片头", 3), ("片尾", 4), ("合并间隔", 8), ("最短动作", 4)):
-            label(params, name, TEXT_SOFT, 9).pack(side="left")
-            var = tk.StringVar(value=str(value))
-            self.params.append(var)
-            ttk.Entry(params, width=4, textvariable=var).pack(side="left", padx=(4, 2))
-            label(params, "秒", MUTED, 9).pack(side="left", padx=(0, 9))
-        button(params, "重新划分", self._rebuild, "right")
-        self.level = ttk.Combobox(params, state="readonly", values=("保守", "标准", "灵敏"), width=6)
-        self.level.current(1)
-        self.level.pack(side="right", padx=6)
+        style = ttk.Style(self)
+        style.configure("Clips.Treeview", background=PANEL, fieldbackground=PANEL, foreground=DARK.TEXT,
+                        bordercolor=PANEL, lightcolor=PANEL, darkcolor=PANEL,
+                        borderwidth=0, rowheight=max(60, int(self.winfo_fpixels(".57i"))), font=font(9))
+        style.map("Clips.Treeview", background=[("selected", "#37324b")],
+                  foreground=[("selected", "#c4baff")])
+        style.configure("Cut.TCombobox", background="#313139", bordercolor="#393942", padding=(7, 5),
+                        lightcolor="#313139", darkcolor="#313139", arrowcolor=DARK.TEXT)
+        style.map("Cut.TCombobox", fieldbackground=[("readonly", "#2a2b31")],
+                  foreground=[("readonly", DARK.TEXT)], background=[("readonly", "#2a2b31")])
+        style.configure("Cut.Vertical.TScrollbar", background="#35353d", troughcolor=PANEL,
+                        arrowcolor=DARK.MUTED, bordercolor=PANEL, lightcolor=PANEL, darkcolor=PANEL, arrowsize=9)
 
-        out = bar(self.editor, side="bottom", pady=(12, 0))
-        button(out, "导出选中", lambda: self._export(False), "right", "Accent.TButton")
-        button(out, "导出全部", lambda: self._export(True), "right")
-        button(out, "打开切片目录", lambda: open_path(self.path.parent / EXPORT_FOLDER), "right")
-        self.mode = ttk.Combobox(out, state="readonly", width=21, values=(
-            "精确剪辑 · MP4", "快速复制 · MKV", "合成一个合集 · MP4"))
-        self.mode.current(0)
-        self.mode.pack(side="left")
-        self.mode.bind("<<ComboboxSelected>>", lambda _: self._status(
-            ("精确模式重新编码，适合精细调整起止时间。", "快速复制不转码，实际起点可能提前到关键帧。",
-             "按原片时间顺序合成一个 MP4，原视频保持不变。")[self.mode.current()]))
-        self.total = label(out, color=GREEN, size=9)
-        self.total.pack(side="left", padx=10)
+        def tool(parent, text, command, side="left"):
+            return button(parent, text, command, side, "Tool.TButton")
 
-        fields = bar(self.editor, side="bottom", pady=(6, 0))
-        self.start = tk.StringVar()
-        self.end = tk.StringVar()
-        for title, var in (("设为起点", self.start), ("设为终点", self.end)):
-            button(fields, title, lambda v=var: v.set(clock_text(self.cursor)))
-            ttk.Entry(fields, width=12, textvariable=var, font=mono()).pack(side="left", padx=(0, 10))
-        button(fields, "新增", lambda: self._edit("new"))
-        button(fields, "更新选段", lambda: self._edit("edit"))
-        button(fields, "移除标记", lambda: self._edit("remove"))
-        self.timeline = tk.Canvas(self.editor, bg=FIELD, height=96, highlightthickness=0,
-                                  cursor="crosshair")
-        self.timeline.pack(side="bottom", fill="x", pady=(6, 2))
+        def field(parent, variable, width):
+            return tk.Entry(parent, textvariable=variable, font=mono(10), width=width,
+                            bg="#292a30", fg=DARK.TEXT, insertbackground=DARK.TEXT, relief="flat",
+                            highlightthickness=1, highlightbackground="#383941", highlightcolor=LILAC,
+                            justify="center", selectbackground="#524881")
+
+        # Keep the tracks visible below all three panes, including at minimum size.
+        tracks = tk.Frame(self.editor, bg=PANEL, padx=18, pady=9)
+        tracks.pack(side="bottom", fill="x", pady=(3, 0))
+        title = bar(tracks, pady=(0, 3))
+        label(title, "舞蹈时间轴", DARK.TEXT, 10, True).pack(side="left")
+        label(title, "动作分数", MINT, 9).pack(side="left", padx=18)
+        self.total = label(title, color=DARK.MUTED, size=9)
+        self.total.pack(side="right")
+        self.timeline = tk.Canvas(tracks, bg=INK, height=106, highlightthickness=0, cursor="crosshair")
+        self.timeline.pack(fill="x", pady=(3, 9))
         self.timeline.bind("<Configure>", lambda _: self._draw())
         self.timeline.bind("<Button-1>", self._scrub)
         self.timeline.bind("<B1-Motion>", self._scrub)
         self.timeline.bind("<Left>", lambda _: self._seek(self.cursor - .1))
         self.timeline.bind("<Right>", lambda _: self._seek(self.cursor + .1))
-        info = bar(self.editor, side="bottom", pady=(8, 0))
-        self.position = label(info, color=ACCENT, size=10, bold=True)
-        self.position.pack(side="left")
-        button(info, "撤销", self._undo, "right")
-        button(info, "从此处分开", self._split, "right")
-        label(info, "蓝色动作分数 · 绿色舞段", MUTED, 9).pack(side="right", padx=8)
-        for step in (-1, 1):
-            button(info, f"{step:+} 秒", lambda d=step: self._seek(self.cursor + d))
+        tools = bar(tracks)
+        for name, var in (("设为起点", self.start), ("设为终点", self.end)):
+            tool(tools, name, lambda v=var: v.set(clock_text(self.cursor)))
+        tool(tools, "从此处分开", self._split)
+        tool(tools, "撤销", self._undo)
+        tool(tools, "打开切片目录", lambda: open_path(self.path.parent / EXPORT_FOLDER), "right")
+        tool(tools, "导出全部", lambda: self._export(True), "right")
 
-        body = tk.Frame(self.editor, bg=BG)
+        self.options = tk.Frame(tracks, bg=PANEL)
+        self.params = []
+        for name, value in (("片头", 3), ("片尾", 4), ("合并间隔", 8), ("最短动作", 4)):
+            label(self.options, name, DARK.TEXT_SOFT, 9).pack(side="left")
+            var = tk.StringVar(value=str(value))
+            self.params.append(var)
+            field(self.options, var, 4).pack(side="left", padx=(4, 2), ipady=3)
+            label(self.options, "秒", DARK.MUTED, 9).pack(side="left", padx=(0, 9))
+        tool(self.options, "重新划分", self._rebuild, "right")
+        self.level = ttk.Combobox(self.options, style="Cut.TCombobox", state="readonly",
+                                  values=("保守", "标准", "灵敏"), width=6)
+        self.level.current(1)
+        self.level.pack(side="right", padx=6)
+
+        body = tk.Frame(self.editor, bg=INK)
         body.pack(fill="both", expand=True)
-        body.columnconfigure(0, weight=1, uniform="panes")
-        body.columnconfigure(1, weight=1, uniform="panes")
-        body.rowconfigure(1, weight=1)
-        left = tk.Frame(body, bg=BG)
-        left.grid(row=0, column=0, sticky="ew", pady=(0, 6))
-        label(left, "画面预览", TEXT_SOFT, 10, True).pack(side="left")
-        button(left, "播放选段", self._play, "right")
-        button(left, "播放原片", lambda: os.startfile(str(self.path)), "right")
-        label(body, "舞蹈片段    ·    Ctrl / Shift 多选", TEXT_SOFT, 10, True).grid(
-            row=0, column=1, sticky="w", pady=(0, 6))
-        self.thumb = tk.Label(body, bg=FIELD, fg=MUTED, text="正在提取画面", width=1, height=1)
-        self.thumb.grid(row=1, column=0, sticky="nsew", padx=(0, 12))
-        right = tk.Frame(body, bg=CARD)
-        right.grid(row=1, column=1, sticky="nsew")
-        self.listing = table(right, [("段", 40), ("开始", 0), ("结束", 0), ("时长", 78)])
+        body.columnconfigure(1, weight=1)
+        body.rowconfigure(0, weight=1)
+        edge = max(226, int(self.winfo_fpixels("2i")))
+        left = tk.Frame(body, bg=PANEL, width=edge, padx=10, pady=12)
+        left.grid(row=0, column=0, sticky="nsew", padx=(0, 3))
+        left.pack_propagate(False)
+        strip = bar(left, pady=(0, 10))
+        label(strip, "舞蹈片段", DARK.TEXT, 10, True).pack(side="left")
+        self.chosen = label(strip, color=DARK.MUTED, size=9)
+        self.chosen.pack(side="right")
+        label(left, "Ctrl / Shift 多选", DARK.MUTED, 9).pack(side="bottom", anchor="w", pady=(9, 0))
+        analyze = bar(left, side="bottom", pady=(9, 0))
+        tool(analyze, "分析原片", self._analyze)
+        tool(analyze, "划分参数", self._toggle_options, "right")
+        clips_frame = tk.Frame(left, bg=PANEL)
+        clips_frame.pack(fill="both", expand=True)
+        self.listing = ttk.Treeview(clips_frame, show="tree", selectmode="extended", style="Clips.Treeview")
+        self.listing.column("#0", width=1, minwidth=1)
+        scroll = ttk.Scrollbar(clips_frame, style="Cut.Vertical.TScrollbar", command=self.listing.yview)
+        scroll.pack(side="right", fill="y")
+        self.listing.configure(yscrollcommand=scroll.set)
+        self.listing.pack(fill="both", expand=True)
         self.listing.bind("<<TreeviewSelect>>", self._choose)
         self.listing.bind("<Double-1>", lambda _: self._play())
-        self.blank = label(right, "点击「分析原片」或手动标记起止点", MUTED, 9)
-        self.blank.configure(bg=CARD)
+        self.blank = label(clips_frame, "还没有舞段\n\n分析原片或手动添加", DARK.MUTED, 9, justify="center")
 
-    def _status(self, text, color=MUTED):
-        self.note.configure(text=truncate(text, 90), fg=color)
+        center = tk.Frame(body, bg=PANEL, padx=13, pady=10)
+        center.grid(row=0, column=1, sticky="nsew")
+        source = bar(center, pady=(0, 8))
+        label(source, "原片预览   /  ", DARK.MUTED, 9).pack(side="left")
+        self.runtime = label(source, color=MINT, size=9, bold=True)
+        self.runtime.pack(side="right")
+        self.title = label(source, color=DARK.TEXT_SOFT, size=9, width=1)
+        self.title.pack(fill="x", expand=True)
+        play = bar(center, side="bottom", pady=(10, 0))
+        tool(play, "播放原片", lambda: os.startfile(str(self.path)), "right")
+        tool(play, "播放选段", self._play)
+        transport = tk.Frame(play, bg=PANEL)
+        transport.pack(anchor="center")
+        tool(transport, "−5 秒", lambda: self._seek(self.cursor - 5))
+        self.position = label(transport, color=DARK.TEXT, size=9, bold=True)
+        self.position.pack(side="left", padx=7)
+        tool(transport, "+5 秒", lambda: self._seek(self.cursor + 5))
+        self.thumb = tk.Label(center, bg="#0c0d10", fg=DARK.MUTED, text="正在提取画面",
+                              width=1, height=1, bd=0)
+        self.thumb.pack(fill="both", expand=True)
+        self.thumb.bind("<Configure>", self._resize_preview)
+
+        dense = self.winfo_fpixels("1i") > 120
+        right = tk.Frame(body, bg=PANEL, width=edge+6, padx=14, pady=7 if dense else 12)
+        right.grid(row=0, column=2, sticky="nsew", padx=(3, 0))
+        right.pack_propagate(False)
+        label(right, "片段属性", DARK.TEXT, 10, True).pack(anchor="w")
+        tk.Frame(right, bg="#37373e", height=1).pack(fill="x", pady=4 if dense else 10)
+        for name, var in (("起点", self.start), ("终点", self.end)):
+            row = bar(right, pady=(0, 4 if dense else 7))
+            label(row, name, DARK.MUTED, 9).pack(side="left")
+            field(row, var, 13).pack(side="right", ipady=2 if dense else 4)
+            var.trace_add("write", self._length)
+        row = bar(right, pady=(1, 10))
+        label(row, "时长", DARK.MUTED, 9).pack(side="left")
+        self.length = label(row, color=DARK.TEXT, size=10, bold=True)
+        self.length.pack(side="right")
+        edit = bar(right)
+        tool(edit, "更新选段", lambda: self._edit("edit"))
+        tool(edit, "新增", lambda: self._edit("new"), "right")
+        tool(tools, "移除标记", lambda: self._edit("remove"))
+        ttk.Button(right, text="导出选段", style="Export.TButton", cursor="hand2",
+                   image=glyph(right, "upload", "#181529"), compound="left",
+                   command=lambda: self._export(False)).pack(side="bottom", fill="x", pady=(9, 0))
+        self.mode = ttk.Combobox(right, state="readonly", style="Cut.TCombobox", width=1, values=(
+            "精确剪辑 · MP4", "快速复制 · MKV", "合成合集 · MP4"))
+        self.mode.current(0)
+        self.mode.pack(side="bottom", fill="x")
+        if not dense:
+            label(right, "导出格式", DARK.MUTED, 9).pack(side="bottom", anchor="w", pady=(5, 4))
+        self.mode.bind("<<ComboboxSelected>>", lambda _: self._status(
+            ("精确模式重新编码，适合精细调整起止时间。", "快速复制不转码，实际起点可能提前到关键帧。",
+             "按原片时间顺序合成一个 MP4，原视频保持不变。")[self.mode.current()]))
+
+    def _toggle_options(self):
+        if self.options.winfo_manager():
+            self.options.pack_forget()
+        else:
+            self.options.pack(fill="x", pady=(9, 0))
+
+    def _length(self, *_):
+        try:
+            delta = parse_clock(self.end.get()) - parse_clock(self.start.get())
+            self.length.configure(text=clock_text(delta) if delta > 0 else "—")
+        except ValueError:
+            self.length.configure(text="—")
+
+    def _resize_preview(self, *_):
+        if self.frame is None or not self.item:
+            return
+        size = (max(1, self.thumb.winfo_width()), max(1, self.thumb.winfo_height()))
+        image = ImageOps.contain(self.frame, size, Image.Resampling.BILINEAR)
+        self.photo = ImageTk.PhotoImage(image)
+        self.thumb.configure(image=self.photo, text="")
+
+    def _change_view(self):
+        color = INK if self.item else ui.BG
+        self.configure(bg=color)
+        self.foot.configure(bg=color)
+        self.note.configure(bg=color)
+        self.abort.configure(style="Tool.TButton" if self.item else "Tab.TButton")
+        if hasattr(self.app, "_update_nav_styles"):
+            self.app._update_nav_styles()
+
+    def _status(self, text, color=None):
+        if self.item:
+            color = {ui.GREEN: MINT, ui.RED: DARK.RED, ui.BLUE: LILAC}.get(color, DARK.MUTED)
+        self.note.configure(text=truncate(text, 108), fg=color or ui.MUTED)
 
     def _run(self, title, work, callback):
         if self.busy:
             return
         self.busy = True
         self.cancel.clear()
+        self.abort.pack(side="right")
+        self.progress.pack(side="right", padx=10)
         self.abort.configure(state="normal")
         self.progress.configure(value=0)
-        self._status(title, BLUE)
+        self._status(title, ui.BLUE)
 
         def report(percent, text):
             self.messages.put(("progress", (percent, text)))
@@ -247,28 +364,68 @@ class Studio(tk.Frame):
                     if key != self.preview_key:
                         self._preview()
                     elif raw:
-                        image = Image.open(io.BytesIO(raw))
-                        image.thumbnail((max(40, self.thumb.winfo_width()), max(40, self.thumb.winfo_height())))
-                        self.photo = ImageTk.PhotoImage(image)
-                        self.thumb.configure(image=self.photo, text="")
+                        self.frame = Image.open(io.BytesIO(raw)).convert("RGB")
+                        self._resize_preview()
                     else:
+                        self.frame = None
                         self.thumb.configure(image="", text="该位置没有预览画面")
+                elif kind == "tile":
+                    self.tile_job = False
+                    key, raw = data
+                    if self.item and key[0] == self.path:
+                        self.previews[key] = None
+                        if raw:
+                            image = Image.open(io.BytesIO(raw))
+                            self.previews[key] = ImageTk.PhotoImage(ImageOps.fit(image, (48, 34)))
+                        if len(self.previews) > 60:
+                            self.previews.pop(next(iter(self.previews)))
+                        self.tile_view = None
                 elif kind == "progress":
                     self.progress.configure(value=data[0])
-                    self._status(f"{data[1]}   {data[0]:.0%}", BLUE)
+                    self._status(f"{data[1]}   {data[0]:.0%}", ui.BLUE)
                 else:
                     self.busy = False
-                    self.abort.configure(state="disabled")
+                    self.abort.pack_forget()
+                    self.progress.pack_forget()
                     self.progress.configure(value=0)
                     if kind == "error":
-                        self._status(data, RED)
+                        self._status(data, ui.RED)
                     else:
                         callback, result = data
                         callback(result)
         except Exception as exc:
-            self._status(str(exc), RED)
+            self._status(str(exc), ui.RED)
         finally:
             self.timer = self.after(90, self._poll)
+        if (self.item and not self.busy and not self.tile_job and not self.preview_busy
+                and getattr(self.app, "_current_page", "studio") == "studio" and self.winfo_viewable()
+                and self.tile_view != self.listing.yview()):
+            self._tiles()
+
+    def _tiles(self):
+        # Only decode visible rows, sequentially. Results from earlier files are ignored.
+        if self.tile_job or not self.ranges or not self.media["video"]:
+            return
+        start, end = self.listing.yview()
+        for i in range(int(start * len(self.ranges)), min(len(self.ranges), int(end * len(self.ranges))+1)):
+            a, b = self.ranges[i]
+            key = (self.path, min(a+.5, (a+b)/2))
+            if key in self.previews:
+                if self.previews[key]:
+                    self.listing.item(str(i), image=self.previews[key])
+                continue
+            if self.busy or self.preview_busy:
+                return
+            self.tile_job = True
+            def load(key=key):
+                try:
+                    raw = clips.preview(self.ffmpeg, *key, small=True)
+                except Exception:
+                    raw = None
+                self.messages.put(("tile", (key, raw)))
+            threading.Thread(target=load, daemon=True, name="clip-thumbnail").start()
+            return
+        self.tile_view = (start, end)
 
     def on_show(self):
         if not self.item:
@@ -325,7 +482,7 @@ class Studio(tk.Frame):
         try:
             action(Path(self.rows[int(self.tree.selection()[0])]["path"]))
         except Exception as exc:
-            self._status(str(exc), RED)
+            self._status(str(exc), ui.RED)
 
     def _select_feedback(self, *_):
         selected = self.tree.selection()
@@ -358,7 +515,7 @@ class Studio(tk.Frame):
             return
         self.ffmpeg = self.manager.ffmpeg_path()
         if not self.ffmpeg:
-            self._status("请先在设置中配置 FFmpeg", RED)
+            self._status("请先在设置中配置 FFmpeg", ui.RED)
             return
         def load(report):
             media = probe(self.ffmpeg, path)
@@ -373,6 +530,11 @@ class Studio(tk.Frame):
         self.duration = self.media["duration"]
         self.title.configure(text=truncate(self.path.name, 48))
         self.history.pack_forget()
+        self.frame = None
+        self.strip_cursor = None
+        self.previews.clear()
+        self.tile_view = None
+        self.runtime.configure(text=short_time(self.duration))
         self.editor.pack(fill="both", expand=True)
         self.level.current(("low", "normal", "high").index(self.item["sensitivity"]))
         self.thumb.configure(text="正在提取画面", image="")
@@ -384,6 +546,7 @@ class Studio(tk.Frame):
         for var, default in zip(self.params, (3, 4, 8, 4)):
             var.set(str(default))
         self._render(self.item["edits"] if self.item["edits"] is not None else self._suggest())
+        self._change_view()
         self._seek(self.ranges[0][0] if self.ranges else 0)
         self._status("拖动时间轴查看画面，方向键微调 0.1 秒。导出保存在原片旁的「拾流切片」目录。")
 
@@ -391,7 +554,10 @@ class Studio(tk.Frame):
         if self.busy:
             self._status("任务进行中，请先取消任务或等待完成")
             return
-        self.item = self.preview_key = None
+        self.item = self.preview_key = self.frame = None
+        self.previews.clear()
+        self.tile_view = None
+        self._change_view()
         self.editor.pack_forget()
         self.history.pack(fill="both", expand=True)
         self.refresh()
@@ -420,7 +586,7 @@ class Studio(tk.Frame):
         try:
             self._save(self._suggest())
         except Exception as exc:
-            self._status(str(exc), RED)
+            self._status(str(exc), ui.RED)
 
     def _analyze(self):
         if self.busy or not self._confirm():
@@ -437,22 +603,23 @@ class Studio(tk.Frame):
             self._remember()
             self.bins = None
             self._render(ranges)
-            self._status(f"分析完成 · {len(ranges)} 个片段，调整参数可重新划分，也可以手动标记。", GREEN)
+            self._status(f"分析完成 · {len(ranges)} 个片段，调整参数可重新划分，也可以手动标记。", ui.GREEN)
         self._run("正在启动本地分析…", lambda report: clips.analyze(
             self.ffmpeg, self.path, self.media, self.cancel, report), done)
 
     def _render(self, ranges):
+        self.tile_view = None
         self.ranges = [tuple(r) for r in ranges]
         self.listing.delete(*self.listing.get_children())
         for i, (a, b) in enumerate(self.ranges):
-            self.listing.insert("", "end", iid=str(i), values=(
-                f"{i+1:02d}", clock_text(a), clock_text(b), clock_text(b-a)[3:] if b-a < 3600 else clock_text(b-a)))
+            start = short_time(a)[:-2]
+            end = short_time(b)[:-2]
+            self.listing.insert("", "end", iid=str(i), text=f"  舞段 {i+1:02d}\n  {start} – {end}")
         if self.ranges:
             self.blank.place_forget()
             self.listing.selection_set("0")
         else:
             self.blank.place(relx=.5, rely=.5, anchor="center")
-        self.total.configure(text=f"{len(self.ranges)} 段 · {clock_text(sum(b-a for a,b in self.ranges))}")
         self._draw()
 
     def _remember(self):
@@ -466,9 +633,9 @@ class Studio(tk.Frame):
         try:
             self.library.change(self.item, edits=self.undo[-1])
             self._render(self.undo.pop())
-            self._status("已恢复上一次的片段标记。", GREEN)
+            self._status("已恢复上一次的片段标记。", ui.GREEN)
         except Exception as exc:
-            self._status(str(exc), RED)
+            self._status(str(exc), ui.RED)
 
     def _split(self):
         if self.busy:
@@ -481,15 +648,15 @@ class Studio(tk.Frame):
                     self.listing.selection_set(str(i+1))
                     self.listing.see(str(i+1))
                 except Exception as exc:
-                    self._status(str(exc), RED)
+                    self._status(str(exc), ui.RED)
                 return
-        self._status("请将橙色指针移到绿色片段内部，离两端至少 0.1 秒。")
+        self._status("请将橙色指针移到紫色片段内部，离两端至少 0.1 秒。")
 
     def _save(self, ranges):
         self.library.change(self.item, edits=ranges)
         self._remember()
         self._render(ranges)
-        self._status("标记已保存。重叠的片段会自动合并。", GREEN)
+        self._status("标记已保存。重叠的片段会自动合并。", ui.GREEN)
 
     def _edit(self, action):
         if self.busy:
@@ -508,7 +675,7 @@ class Studio(tk.Frame):
                 self.listing.selection_set(str(i))
                 self.listing.see(str(i))
         except Exception as exc:
-            self._status(str(exc), RED)
+            self._status(str(exc), ui.RED)
 
     def _choose(self, *_):
         ids = self.listing.selection()
@@ -516,16 +683,25 @@ class Studio(tk.Frame):
             a, b = self.ranges[int(ids[0])]
             self.start.set(clock_text(a))
             self.end.set(clock_text(b))
-            self._seek(a)
+            self._seek(a if self.strip_cursor is None else self.strip_cursor)
+        self.strip_cursor = None
         self._draw()
 
     def _scrub(self, event):
         self.timeline.focus_set()
-        self._seek((event.x-10) / max(1, self.timeline.winfo_width()-20) * self.duration)
+        t = (event.x-10) / max(1, self.timeline.winfo_width()-20) * self.duration
+        if event.type == tk.EventType.ButtonPress and 26 <= event.y <= 62:
+            for i, (a, b) in enumerate(self.ranges):
+                if a <= t < b and self.listing.selection() != (str(i),):
+                    self.strip_cursor = t
+                    self.listing.selection_set(str(i))
+                    self.listing.see(str(i))
+                    return
+        self._seek(t)
 
     def _seek(self, t):
         self.cursor = min(max(0, t), self.duration)
-        self.position.configure(text=f"{clock_text(self.cursor)} / {clock_text(self.duration)}    ")
+        self.position.configure(text=short_time(self.cursor))
         self._draw()
         self.preview_key = (self.path, round(min(self.cursor, max(0., self.duration - .15)), 2))
         self._preview()
@@ -549,31 +725,39 @@ class Studio(tk.Frame):
         c = self.timeline
         width = max(1, c.winfo_width()-20)
         scale = width / self.duration
-        if self.bins is None or len(self.bins) != width:
-            self.bins = [0]*width
+        chosen = set(self.listing.selection())
+        self.chosen.configure(text=f"已选 {len(chosen)} / {len(self.ranges)}")
+        secs = sum(self.ranges[int(i)][1]-self.ranges[int(i)][0] for i in chosen)
+        self.total.configure(text=f"选中 {short_time(secs)}    ·    共 {len(self.ranges)} 段")
+        count = max(1, width // 5)
+        if self.bins is None or len(self.bins) != count:
+            self.bins = [0]*count
             for t, score, loop in self.item["samples"] or []:
-                i = min(width-1, int(t*scale))
                 if not loop:
+                    i = min(count-1, int(t*count/self.duration))
                     self.bins[i] = max(score, self.bins[i])
         c.delete("all")
         for i in range(7):
             x = 10 + width*i/6
-            c.create_line(x, 22, x, 90, fill=BORDER)
-            c.create_text(x, 12, text=clock_text(self.duration*i/6)[:-2], fill=MUTED, font=mono(8),
+            c.create_line(x, 22, x, 101, fill="#26272d")
+            c.create_text(x, 12, text=short_time(self.duration*i/6)[:-2], fill=DARK.MUTED, font=mono(8),
                           anchor="w" if i == 0 else "e" if i == 6 else "center")
-        for i, score in enumerate(self.bins):
-            if score:
-                c.create_line(i+10, 61, i+10, 61-score*.36, fill=BLUE)
-        c.create_rectangle(10, 66, width+10, 86, fill=CARD_ALT, outline="")
-        chosen = set(self.listing.selection())
         for i, (a, b) in enumerate(self.ranges):
             x1, x2 = 10+a*scale, 10+b*scale
-            c.create_rectangle(x1, 66, max(x2, x1+1), 86, fill=GREEN if str(i) in chosen else "#267661", outline="")
-            if x2-x1 > 34:
-                c.create_text((x1+x2)/2, 76, text=f"{i+1:02d}", fill=FIELD if str(i) in chosen else TEXT, font=mono())
+            active = str(i) in chosen
+            c.create_rectangle(x1, 27, max(x2-1, x1+1), 60, fill=LILAC if active else "#494467", outline="")
+            if x2-x1 > 38:
+                text = f"{i+1:02d}"
+                if x2-x1 > 120:
+                    text += "   " + short_time(b-a)[:-2]
+                c.create_text((x1+x2)/2, 44, text=text, fill=INK if active else DARK.TEXT, font=mono())
+        for i, score in enumerate(self.bins):
+            x = 12 + i*width/count
+            height = max(1, min(17, score*.17))
+            c.create_line(x, 82-height, x, 82+height, fill=MINT if score else "#30504e", width=3)
         x = 10+self.cursor*scale
-        c.create_line(x, 20, x, 90, fill=ACCENT, width=2)
-        c.create_polygon(x-4, 20, x+4, 20, x, 26, fill=ACCENT)
+        c.create_line(x, 24, x, 101, fill="#ffad67", width=2)
+        c.create_polygon(x-6, 21, x+6, 21, x, 28, fill="#ffad67")
 
     def _play(self):
         ids = self.listing.selection()
@@ -589,7 +773,7 @@ class Studio(tk.Frame):
             subprocess.Popen([str(player), "-v", "error", "-autoexit", "-x", "880", "-ss", str(a),
                               "-t", str(b-a), str(self.path)], creationflags=HIDDEN)
         except OSError as exc:
-            self._status(str(exc), RED)
+            self._status(str(exc), ui.RED)
 
     def _export(self, all_clips):
         if self.busy:
@@ -607,5 +791,5 @@ class Studio(tk.Frame):
                                 precise=mode != 1, combine=mode == 2,
                                 reserve=self.manager.get_settings().min_free_mb)
         def done(files):
-            self._status(f"已导出 {len(files)} 个视频 · {files[0].parent}", GREEN)
+            self._status(f"已导出 {len(files)} 个视频 · {files[0].parent}", ui.GREEN)
         self._run("正在准备导出…", work, done)

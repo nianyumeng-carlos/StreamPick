@@ -12,19 +12,7 @@ from tkinter import ttk
 from typing import Any
 
 from ..app_paths import default_log_dir
-from .theme import (
-    BG,
-    BORDER,
-    CARD,
-    FIELD,
-    MUTED,
-    RED,
-    TEXT,
-    TEXT_SOFT,
-    YELLOW,
-    font,
-    mono,
-)
+from .theme import ui, font, mono
 from .widgets import open_path, truncate
 
 _LEVEL_RE = re.compile(r"\[(DEBUG|INFO|WARNING|ERROR|CRITICAL)\]")
@@ -42,7 +30,7 @@ class LogsPage(tk.Frame):
     POLL_MS = 200
 
     def __init__(self, parent: tk.Misc, app: Any) -> None:
-        super().__init__(parent, bg=BG)
+        super().__init__(parent, bg=ui.BG)
         self.app = app
         self.log_dir = Path(getattr(app, "log_dir", None) or default_log_dir(app.manager.config_path))
         self._entries: deque[tuple[int | None, str]] = deque(maxlen=self.MAX_LINES)
@@ -55,24 +43,24 @@ class LogsPage(tk.Frame):
 
     # ------------------------------------------------------------------- build
     def _build(self) -> None:
-        header = tk.Frame(self, bg=BG)
+        header = tk.Frame(self, bg=ui.BG)
         header.pack(fill="x", padx=28, pady=(22, 10))
         tk.Label(
-            header, text="日志", bg=BG, fg=TEXT, font=font(20, "bold"), anchor="w"
+            header, text="日志", bg=ui.BG, fg=ui.TEXT, font=font(20, "bold"), anchor="w"
         ).pack(fill="x")
         tk.Label(
             header,
             text="查看程序运行日志；录制、检查和错误信息会实时显示在这里。",
-            bg=BG,
-            fg=MUTED,
+            bg=ui.BG,
+            fg=ui.MUTED,
             font=font(9),
             anchor="w",
         ).pack(fill="x", pady=(4, 10))
 
-        toolbar = tk.Frame(header, bg=BG)
+        toolbar = tk.Frame(header, bg=ui.BG)
         toolbar.pack(fill="x")
         self.info_label = tk.Label(
-            toolbar, text="", bg=BG, fg=MUTED, font=font(9), anchor="w"
+            toolbar, text="", bg=ui.BG, fg=ui.MUTED, font=font(9), anchor="w"
         )
         self.info_label.pack(side="left")
 
@@ -86,14 +74,14 @@ class LogsPage(tk.Frame):
             toolbar, text="复制", style="TinyGhost.TButton", command=self._copy
         ).pack(side="right", padx=(0, 6))
 
-        card = tk.Frame(self, bg=CARD, highlightbackground=BORDER, highlightthickness=1)
+        card = tk.Frame(self, bg=ui.CARD, highlightbackground=ui.BORDER, highlightthickness=1)
         card.pack(fill="both", expand=True, padx=28, pady=(0, 18))
 
         self.text = tk.Text(
             card,
-            bg=FIELD,
-            fg=TEXT_SOFT,
-            insertbackground=TEXT,
+            bg=ui.FIELD,
+            fg=ui.TEXT_SOFT,
+            insertbackground=ui.TEXT,
             relief="flat",
             borderwidth=0,
             highlightthickness=0,
@@ -103,8 +91,8 @@ class LogsPage(tk.Frame):
             pady=12,
             spacing1=2,
             spacing3=2,
-            selectbackground="#2B3D54",
-            selectforeground=TEXT,
+            selectbackground=ui.SELECTED,
+            selectforeground=ui.TEXT,
             state="disabled",
         )
         scrollbar = ttk.Scrollbar(
@@ -114,11 +102,11 @@ class LogsPage(tk.Frame):
         self.text.configure(yscrollcommand=scrollbar.set)
         self.text.pack(side="left", fill="both", expand=True)
 
-        self.text.tag_configure("info", foreground=TEXT_SOFT)
-        self.text.tag_configure("debug", foreground=MUTED)
-        self.text.tag_configure("warning", foreground=YELLOW)
-        self.text.tag_configure("error", foreground=RED)
-        self.text.tag_configure("placeholder", foreground=MUTED)
+        self.text.tag_configure("info", foreground=ui.TEXT_SOFT)
+        self.text.tag_configure("debug", foreground=ui.MUTED)
+        self.text.tag_configure("warning", foreground=ui.YELLOW)
+        self.text.tag_configure("error", foreground=ui.RED)
+        self.text.tag_configure("placeholder", foreground=ui.MUTED)
 
     # ------------------------------------------------------------- text helpers
     @staticmethod

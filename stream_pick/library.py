@@ -62,6 +62,17 @@ class Library:
                 except OSError:
                     continue
 
+    def latest(self, room: str, active=()):
+        """Most recent usable source in this room, without loading analysis data."""
+        with self.connect() as db:
+            rows = db.execute("""SELECT path, stamp, duration, size, edits IS NOT NULL AS edited
+                FROM recordings WHERE room=? ORDER BY stamp DESC""", (room,)).fetchall()
+        for row in rows:
+            path = Path(row["path"])
+            if path not in active and path.is_file():
+                return dict(row)
+        return None
+
     def rows(self):
         with self.connect() as db:
             return [dict(r) for r in db.execute("""SELECT path,stamp,size,room,name,duration,

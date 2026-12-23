@@ -20,41 +20,21 @@ from ..logging_setup import setup_logging
 from ..manager import RecorderManager
 from ..naming import human_size
 from ..winstartup import migrate_legacy_launch_entry
+from .artwork import glyph
 from .dialogs import AddRoomDialog, EditRoomDialog
 from .logs_page import LogsPage
 from .rooms_page import RoomsPage
 from .settings_page import SettingsPage
 from .studio import Studio
-from .theme import (
-    ACCENT,
-    BG,
-    BORDER,
-    CARD,
-    CARD_HOVER,
-    GREEN,
-    MUTED,
-    RED,
-    SURFACE,
-    TEXT,
-    TEXT_SOFT,
-    apply_dark_titlebar,
-    enable_dpi_awareness,
-    font,
-    set_app_user_model_id,
-    setup_theme,
-)
-from .widgets import bind_click_recursive, truncate
+from .theme import (DARK, apply_dark_titlebar, enable_dpi_awareness, font, recolor,
+                    set_app_user_model_id, setup_theme, ui)
+from .widgets import truncate
 
 log = logging.getLogger("stream_pick")
 
 WINDOW_TITLE = "拾流 StreamPick"
 MUTEX_NAME = "Local\\StreamPick.GUI.v1"
-NAV_ITEMS = [
-    ("rooms", "直播间", "rooms"),
-    ("studio", "历史与切片", "studio"),
-    ("settings", "设置", "settings"),
-    ("logs", "日志", "logs"),
-]
+RAIL_WIDTH = 296
 
 _SINGLE_INSTANCE_HANDLE: Any = None
 
@@ -149,24 +129,6 @@ def _focus_existing_window() -> None:
         pass
 
 
-def _draw_nav_icon(canvas: tk.Canvas, kind: str, color: str) -> None:
-    canvas.delete("all")
-    if kind == "rooms":
-        for x, y in ((2, 2), (10, 2), (2, 10), (10, 10)):
-            canvas.create_rectangle(x, y, x + 6, y + 6, outline=color, width=2)
-    elif kind == "studio":
-        canvas.create_rectangle(1, 3, 17, 15, outline=color, width=2)
-        canvas.create_polygon(7, 6, 12, 9, 7, 12, fill=color)
-    elif kind == "settings":
-        for y, knob in ((4, 7), (9, 12), (14, 5)):
-            canvas.create_line(2, y, 16, y, fill=color, width=1)
-            canvas.create_oval(knob - 2, y - 2, knob + 2, y + 2, fill=color, outline=color)
-    else:
-        canvas.create_rectangle(4, 2, 14, 16, outline=color, width=1)
-        for y in (6, 9, 12):
-            canvas.create_line(7, y, 11, y, fill=color, width=1)
-
-
 def _make_tray_image() -> Any:
     from PIL import Image, ImageDraw
 
@@ -202,7 +164,6 @@ class StreamPickApp:
         self._last_tick_error = 0.0
         self._last_snapshot: dict[str, Any] | None = None
         self._current_page: str | None = None
-        self._nav_items: dict[str, dict[str, Any]] = {}
         self._ffmpeg_ready: bool | None = None
         self._window_hidden = False
         self._titlebar_applied = False
@@ -213,7 +174,6 @@ class StreamPickApp:
         self.tray: Any = None
         self._tray_thread: threading.Thread | None = None
         self._brand_icon: Any = None
-        self._brand_icon_source: Any = None
         self._window_icon: Any = None
         self.manager: RecorderManager | None = None
 
@@ -225,6 +185,8 @@ class StreamPickApp:
         self.manager = RecorderManager(self.config_path, event_hook=self._on_manager_event)
         try:
             settings = self.manager.get_settings()
+            self.dark = settings.dark_mode
+            setup_theme(root, self.dark)
             self._minimize_to_tray = bool(settings.minimize_to_tray)
             self._notify_enabled = bool(settings.notify)
             try:
@@ -254,9 +216,9 @@ class StreamPickApp:
     def _configure_window(self) -> None:
         root = self.root
         root.title(WINDOW_TITLE)
-        root.configure(bg=BG)
-        setup_theme(root)
-        width, height = 1180, 760
+        root.configure(bg=ui.BG)
+        scale = max(1., root.winfo_fpixels("1i") / 144)
+        width, height = round(1180 * scale), round(760 * scale)
         try:
             screen_w = root.winfo_screenwidth()
             screen_h = root.winfo_screenheight()
@@ -265,7 +227,7 @@ class StreamPickApp:
             root.geometry(f"{width}x{height}+{x}+{y}")
         except Exception:  # noqa: BLE001
             root.geometry(f"{width}x{height}")
-        root.minsize(1060, 680)
+        root.minsize(round(1060 * scale), round(680 * scale))
 
         ico = resource_path("assets/icon.ico")
         if ico.is_file():
@@ -282,6 +244,8 @@ class StreamPickApp:
                 pass
 
     def _bind_shortcuts(self) -> None:
+        self.root.bind_all("<Control-Key-4>", lambda _e: self.open_history())
+        self.root.bind_all("<Control-Key-5>", lambda _e: self.open_editor())
         self.root.bind_all("<Control-Key-1>", lambda _e: self.select_page("rooms"))
         self.root.bind_all("<Control-Key-2>", lambda _e: self.select_page("settings"))
         self.root.bind_all("<Control-Key-3>", lambda _e: self.select_page("logs"))
@@ -307,7 +271,7 @@ class StreamPickApp:
             self._window_hidden = False
             if not self._titlebar_applied:
                 self.root.update_idletasks()
-                apply_dark_titlebar(self.root)
+                apply_dark_titlebar(self.root, self.dark or (self._current_page == "studio" and bool(self.studio.item)))
                 self._titlebar_applied = True
                 self.root.after(180, self._apply_titlebar)
             self.root.after(40, self._focus_window)
@@ -319,7 +283,7 @@ class StreamPickApp:
             return
         try:
             if self.root.winfo_exists():
-                apply_dark_titlebar(self.root)
+                apply_dark_titlebar(self.root, self.dark or (self._current_page == "studio" and bool(self.studio.item)))
         except tk.TclError:
             pass
 
@@ -408,17 +372,21 @@ class StreamPickApp:
 
     # --------------------------------------------------------------- UI build
     def _build_ui(self) -> None:
-        self.shell = tk.Frame(self.root, bg=BG)
+        self.shell = tk.Frame(self.root, bg=ui.BG)
         self.shell.pack(fill="both", expand=True)
 
-        self._build_sidebar(self.shell)
+        self.rail_width = max(RAIL_WIDTH, int(self.root.winfo_fpixels("1i") * 2.42))
+        self.header = tk.Frame(self.shell, bg=ui.CARD)
+        self.header.pack(fill="x")
+        self.header_rule = tk.Frame(self.shell, height=1)
+        self.header_rule.pack(fill="x")
 
-        self.main_area = tk.Frame(self.shell, bg=BG)
+        self.main_area = tk.Frame(self.shell, bg=ui.BG)
         self.main_area.pack(side="left", fill="both", expand=True)
 
         self._build_banner()
         self.banner.pack(fill="x")
-        self.page_container = tk.Frame(self.main_area, bg=BG)
+        self.page_container = tk.Frame(self.main_area, bg=ui.BG)
         self.page_container.pack(fill="both", expand=True)
         self.banner.pack_forget()
         self.page_container.grid_rowconfigure(0, weight=1)
@@ -440,161 +408,127 @@ class StreamPickApp:
         self._current_page = None
         self.select_page("rooms")
 
-    def _build_sidebar(self, parent: tk.Misc) -> None:
-        self.sidebar = tk.Frame(parent, bg=SURFACE, width=214)
-        self.sidebar.pack(side="left", fill="y")
-        self.sidebar.pack_propagate(False)
-
-        brand = tk.Frame(self.sidebar, bg=SURFACE)
-        brand.pack(fill="x", padx=18, pady=(22, 14))
-        png = resource_path("assets/icon.png")
-        if png.is_file():
-            try:
-                self._brand_icon_source = tk.PhotoImage(file=str(png))
-                self._brand_icon = self._brand_icon_source.subsample(11)
-                tk.Label(brand, image=self._brand_icon, bg=SURFACE).pack(
-                    side="left", padx=(0, 10)
-                )
-            except Exception:  # noqa: BLE001
-                self._brand_icon = None
-        brand_text = tk.Frame(brand, bg=SURFACE)
-        brand_text.pack(side="left", fill="x", expand=True)
-        tk.Label(
-            brand_text,
-            text=APP_DISPLAY_NAME,
-            bg=SURFACE,
-            fg=TEXT,
-            font=font(14, "bold"),
-            anchor="w",
-        ).pack(fill="x")
-        tk.Label(
-            brand_text,
-            text="STREAM PICK",
-            bg=SURFACE,
-            fg=MUTED,
-            font=font(8),
-            anchor="w",
-        ).pack(fill="x", pady=(2, 0))
-
-        tk.Frame(self.sidebar, bg=BORDER, height=1).pack(fill="x", padx=16, pady=(0, 10))
-
-        for key, title, kind in NAV_ITEMS:
-            frame = tk.Frame(self.sidebar, bg=SURFACE, height=42)
-            frame.pack(fill="x", padx=12, pady=2)
-            frame.pack_propagate(False)
-            indicator = tk.Frame(frame, bg=SURFACE, width=3)
-            indicator.pack(side="left", fill="y")
-            canvas = tk.Canvas(
-                frame, width=18, height=18, bg=SURFACE, highlightthickness=0
-            )
-            canvas.pack(side="left", padx=(12, 10))
-            label = tk.Label(
-                frame,
-                text=title,
-                bg=SURFACE,
-                fg=TEXT_SOFT,
-                font=font(10),
-                anchor="w",
-            )
-            label.pack(side="left", fill="x", expand=True)
-            self._nav_items[key] = {
-                "frame": frame,
-                "indicator": indicator,
-                "canvas": canvas,
-                "label": label,
-                "kind": kind,
-            }
-            self._bind_nav_item(key)
+    def _toggle_theme(self) -> None:
+        try:
+            self.manager.set_dark_mode(not self.dark)
+        except Exception as exc:
+            messagebox.showerror("无法保存外观", str(exc), parent=self.root)
+            return
+        self.dark = not self.dark
+        changes = setup_theme(self.root, self.dark)
+        recolor(self.main_area, changes, skip=self.studio.editor)
+        self.studio.apply_theme()
+        self.rooms_page.apply_theme()
         self._update_nav_styles()
 
-        bottom = tk.Frame(self.sidebar, bg=SURFACE)
-        bottom.pack(side="bottom", fill="x", padx=14, pady=(0, 14))
-        tk.Frame(bottom, bg=BORDER, height=1).pack(fill="x", pady=(0, 10))
-        self.sidebar_summary_label = tk.Label(
-            bottom,
-            text="直播中 0  ·  录制中 0",
-            bg=SURFACE,
-            fg=TEXT_SOFT,
-            font=font(9),
-            anchor="w",
-        )
-        self.sidebar_summary_label.pack(fill="x", pady=(0, 8))
+    def _update_nav_styles(self) -> None:
+        from PIL import Image, ImageTk
 
-        self.ffmpeg_row = tk.Frame(bottom, bg=SURFACE)
-        self.ffmpeg_row.pack(fill="x", pady=(0, 10))
-        self.ffmpeg_dot = tk.Label(
-            self.ffmpeg_row, text="●", bg=SURFACE, fg=MUTED, font=font(9)
-        )
-        self.ffmpeg_dot.pack(side="left")
-        self.ffmpeg_status_label = tk.Label(
-            self.ffmpeg_row,
-            text="正在检测 FFmpeg…",
-            bg=SURFACE,
-            fg=MUTED,
-            font=font(9),
-            anchor="w",
-        )
-        self.ffmpeg_status_label.pack(side="left", padx=(6, 0))
-        bind_click_recursive(self.ffmpeg_row, lambda: self.select_page("settings"))
-        for widget in (self.ffmpeg_row, self.ffmpeg_dot, self.ffmpeg_status_label):
-            widget.configure(cursor="hand2")
+        editing = self._current_page == "studio" and bool(self.studio.item)
+        active = "cut" if editing else self._current_page
+        palette = DARK if editing else ui
+        bg = "#191a1e" if editing else palette.CARD
+        rail = palette.SURFACE if active == "rooms" else bg
+        for child in self.header.winfo_children():
+            child.destroy()
+        self.header.configure(bg=bg)
+        self.header_rule.configure(bg="#0e0f11" if editing else palette.BORDER)
 
-        tk.Label(
-            bottom,
-            text=f"StreamPick v{__version__}\n本地录制 · 文件仅保存在本机",
-            bg=SURFACE,
-            fg=MUTED,
-            font=font(8),
-            anchor="w",
-            justify="left",
-        ).pack(fill="x")
+        dense = self.root.winfo_fpixels("1i") > 120
+        brand_width = max(198, int(self.root.winfo_fpixels("1i")*1.78))
+        brand = tk.Frame(self.header, width=self.rail_width if active == "rooms" else brand_width,
+                         height=54 if editing else 68, bg=rail)
+        brand.pack(side="left", fill="y")
+        brand.pack_propagate(False)
+        icon = resource_path("assets/icon.png")
+        if icon.is_file():
+            with Image.open(icon) as im:
+                edge = 29 if editing else 36
+                self._brand_icon = ImageTk.PhotoImage(im.resize((edge, edge), Image.Resampling.LANCZOS))
+            tk.Label(brand, image=self._brand_icon, bd=0, bg=rail).pack(side="left", padx=(22, 9))
+        tk.Label(brand, text="拾流", fg=palette.TEXT, font=font(13 if editing else 15, "bold"),
+                 bg=rail).pack(side="left")
+        tk.Label(brand, text="StreamPick", fg=palette.MUTED, font=font(9), bg=rail).pack(side="left", padx=5)
 
-    def _bind_nav_item(self, key: str) -> None:
-        item = self._nav_items[key]
-        widgets = (item["frame"], item["indicator"], item["canvas"], item["label"])
-        for widget in widgets:
-            widget.configure(cursor="hand2")
-            widget.bind("<Button-1>", lambda _e, k=key: self.select_page(k))
-            if widget is not item["indicator"]:
-                widget.bind(
-                    "<Enter>",
-                    lambda _e, k=key: self._update_nav_styles(hover=k),
-                )
-                widget.bind("<Leave>", lambda _e: self._update_nav_styles())
+        nav = tk.Frame(self.header, bg=bg if editing else ui.CARD_ALT)
+        nav.pack(side="left", padx=(12 if dense else 27) if active == "rooms" else 0, pady=10)
+        for key, title, action in (
+            ("rooms", "直播间", lambda: self.select_page("rooms")),
+            ("studio", "录播库", self.open_history),
+            ("cut", "智能切片", self.open_editor),
+        ):
+            if editing:
+                area = tk.Frame(nav, bg="#aa9bff" if key == active else bg)
+                area.pack(side="left", padx=3)
+                tk.Button(area, text=title, command=action, image=glyph(area, key, palette.TEXT),
+                          compound="left", bg="#323037" if key == active else bg,
+                          fg=palette.TEXT, activebackground="#393745", activeforeground=palette.TEXT,
+                          padx=14, pady=4, relief="flat", bd=0, font=font(10), cursor="hand2").pack(pady=(0, 2))
+            else:
+                ttk.Button(nav, text=title, style="Active.TButton" if key == active else "Tab.TButton",
+                           cursor="hand2", command=action).pack(side="left", padx=3, pady=3)
 
-    def _update_nav_styles(self, hover: str | None = None) -> None:
-        for key, item in self._nav_items.items():
-            active = key == self._current_page
-            hovering = key == hover and not active
-            bg = CARD if (active or hovering) else SURFACE
-            fg = TEXT if (active or hovering) else TEXT_SOFT
-            icon_color = ACCENT if active else (TEXT if hovering else MUTED)
-            indicator_color = ACCENT if active else bg
-            item["frame"].configure(bg=bg)
-            item["indicator"].configure(bg=indicator_color)
-            item["canvas"].configure(bg=bg)
-            _draw_nav_icon(item["canvas"], item["kind"], icon_color)
-            item["label"].configure(
-                bg=bg,
-                fg=fg,
-                font=font(10, "bold" if active else "normal"),
-            )
+        tools = tk.Frame(self.header, bg=bg)
+        tools.pack(side="right", padx=14 if dense else 22)
+        if editing:
+            tk.Label(tools, text="本地剪辑", bg=bg, fg=palette.MUTED, font=font(9)).pack(side="left", padx=10)
+            ttk.Button(tools, text="打开视频", style="Tool.TButton", command=self.studio._import).pack(side="left")
+        else:
+            for key, title, fn in (
+                ("logs", "日志", lambda: self.select_page("logs")),
+                ("settings", "设置", lambda: self.select_page("settings")),
+                ("theme", ("浅色" if self.dark else "深色") + ("" if dense else "外观"), self._toggle_theme),
+            ):
+                tk.Button(tools, text=title, command=fn, relief="flat", bd=0, cursor="hand2",
+                          bg=bg, activebackground=palette.CARD_ALT, activeforeground=palette.TEXT,
+                          fg=palette.BLUE if active == key else palette.TEXT_SOFT,
+                          font=font(9, "bold" if active == key else "normal"), padx=6 if dense else 9, pady=6).pack(side="left")
+            if active == "rooms":
+                ttk.Button(tools, text="＋ 添加" if dense else "＋  添加直播间", style="Primary.TButton", cursor="hand2",
+                           command=self.open_add_dialog).pack(side="left", padx=(14, 0))
+        apply_dark_titlebar(self.root, self.dark or editing)
+
+    def open_history(self) -> None:
+        if self.studio.item:
+            self.studio._back()
+        self.select_page("studio")
+
+    def open_editor(self, path: Path | None = None) -> None:
+        studio = self.studio
+        if studio.busy:
+            self.select_page("studio")
+            return
+        if path is None and studio.item:
+            self.select_page("studio")
+            return
+        if path is None and self._current_page == "studio" and studio.tree.selection():
+            studio._selected(studio._open)
+            return
+        if path is None and self._current_page == "rooms":
+            path = self.rooms_page.latest_path
+        if path is not None:
+            studio._open(path)
+        else:
+            studio._import()
+            if not studio.busy and not studio.item:
+                return
+        self.select_page("studio")
 
     def _build_banner(self) -> None:
         self.banner = tk.Frame(
             self.main_area,
-            bg="#2E1B21",
-            highlightbackground="#5A2E35",
+            bg=ui.DANGER,
+            highlightbackground=ui.RED,
             highlightthickness=1,
         )
-        row = tk.Frame(self.banner, bg="#2E1B21")
+        row = tk.Frame(self.banner, bg=ui.DANGER)
         row.pack(fill="x", padx=18, pady=8)
-        tk.Label(row, text="●", bg="#2E1B21", fg=RED, font=font(9)).pack(side="left")
+        tk.Label(row, text="●", bg=ui.DANGER, fg=ui.RED, font=font(9)).pack(side="left")
         tk.Label(
             row,
             text="未检测到 FFmpeg，无法开始录制。请安装 FFmpeg，或在设置中指定 ffmpeg.exe 的路径。",
-            bg="#2E1B21",
-            fg="#FFC1C7",
+            bg=ui.DANGER,
+            fg=ui.RED,
             font=font(9),
             anchor="w",
         ).pack(side="left", fill="x", expand=True, padx=(8, 10))
@@ -758,15 +692,6 @@ class StreamPickApp:
         except Exception:  # noqa: BLE001
             log.exception("刷新设置页面失败")
 
-        counts = snapshot.get("counts") or {}
-        live = int(counts.get("live") or 0)
-        recording = int(counts.get("recording") or 0)
-        errors = int(counts.get("error") or 0)
-        summary = f"直播中 {live}  ·  录制中 {recording}"
-        if errors:
-            summary += f"  ·  异常 {errors}"
-        self.sidebar_summary_label.configure(text=summary)
-
         self._set_ffmpeg_display(bool(snapshot.get("ffmpeg_ready")))
 
     def _set_ffmpeg_display(self, ready: bool) -> None:
@@ -774,12 +699,8 @@ class StreamPickApp:
             return
         self._ffmpeg_ready = ready
         if ready:
-            self.ffmpeg_dot.configure(fg=GREEN)
-            self.ffmpeg_status_label.configure(text="FFmpeg 就绪", fg=TEXT_SOFT)
             self.banner.pack_forget()
         else:
-            self.ffmpeg_dot.configure(fg=RED)
-            self.ffmpeg_status_label.configure(text="未找到 FFmpeg · 点击设置", fg=RED)
             self.banner.pack(fill="x", before=self.page_container)
 
     # -------------------------------------------------------------- tray actions
