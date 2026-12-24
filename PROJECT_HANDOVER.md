@@ -1,6 +1,6 @@
 # StreamPick 项目交接与长期会话记忆
 
-> 最后更新：2026-12-24 12:44（Asia/Shanghai）
+> 最后更新：2026-12-24 12:52（Asia/Shanghai）
 > 维护对象：后续接手本项目的任意 AI / Agent / 开发者
 > 项目目录：`D:\AISL\StreamPick`
 > GitHub：<https://github.com/nianyumeng-carlos/StreamPick>
@@ -14,11 +14,10 @@
 
 ## 1. 当前状态快照
 
-- 本地开发分支 `feature/daily-compilation`，基线 `main` 的 `fe8c412`，功能提交 `60c405a`。新增录播库「同日合集」和多文件合成，版本号暂沿用 1.7.1。用户要求**先不要上线**，未合并、推送、创建标签、打包或替换安装目录。上次交接提交 `b92931c`。已复核默认「完整录播」可直接拼接，另有 24 秒未剪辑样片，仍待用户确认是否上线。
-- 已安装和公开版本为 **1.7.1**，发布提交 `9b18001`，标签 `v1.7.1`，功能提交 `43df68c`。本机两项可执行文件与之前发布的 1.7.1 哈希一致。
+- 准备发布 **1.8.0**。`feature/daily-compilation` 基于 `main` 的 `fe8c412`，功能提交 `60c405a`，上次交接 `2b10ea9`。用户已确认上线同日合集，默认完整拼接。1.7.1 在本机及 GitHub 的正式包保留。
 - 最新正式发布 [v1.7.1](https://github.com/nianyumeng-carlos/StreamPick/releases/tag/v1.7.1) 于 2026-12-24 04:58（Asia/Shanghai）上线。已核验 GitHub 最新版，`isDraft=false`、`isPrerelease=false`、附件 `state=uploaded`，公开链接匿名请求返回 HTTP 206 和 ZIP 文件头。
 - [StreamPick-1.7.1-win64.zip](https://github.com/nianyumeng-carlos/StreamPick/releases/download/v1.7.1/StreamPick-1.7.1-win64.zip) 共 326,465,585 字节，远端与本地 SHA-256 均为 `e750a359946dfbee573e3e534e5e2712c7435636bf3a1dc1e35cf3cdf39961ee`。已验证历史视频裁切对照，后续可在相同构图下做直播开录实测。
-- 开发分支运行 `python -m unittest discover -s tests -v`，**154 项全部通过，无跳过**。本地示例素材生成了 29 秒界面操作演示和 18 秒合成样片，见 `D:\AISL\拾流合集演示\`。正式版 1.7.1 的基线为 144 项。
+- 1.8.0 发布前运行 `python -m unittest discover -s tests -v`，**154 项全部通过，无跳过**。实测无标记的 8、9、7 秒示例直接无损拼接为 24.023 秒，带声音、全片可解码、源文件哈希不变。演示在 `D:\AISL\拾流合集演示\`。
 - 配置：打包版为 `%APPDATA%\StreamPick\config.json`（格式版本 2）；日志在 `%APPDATA%\StreamPick\logs\stream-pick.log`
 - 2026-12-24 本机运行目录 `release\StreamPick\` 已更新为 **1.7.1**，与 `release\StreamPick-1.7.1\` 的 13 个程序及文档文件逐项校验一致。安装时未发现拾流进程。原用户配置、录播和日志保留。上一正式版的程序仍在 `release\StreamPick-1.7.0\`。
 - 项目迁移（2026-12-22 20:22）：主项目、图标概念目录和训练计划已从 `D:\AIJM\AITRA` 迁移到 `D:\AISL`；`D:\AISL\StreamPick\` 是当前项目目录。用户配置 `record_root` 已更新为 `D:\AISL\StreamPick\release\StreamPick\recordings`，原配置备份为 `%APPDATA%\StreamPick\config.before-move-20261222.json`。`D:\AIJM\AITRA` 只保留无关文件（`work`、pelican、考勤表），未迁移。
@@ -308,7 +307,7 @@ StreamPick/
 - CLI：`python cli_entry.py ...` 或打包 `stream-pick.exe`；全局 `--config` 必须在子命令前；子命令 `check/add/list/status/remove/run/version`；`check`、`add`、`list`、`status` 的 `--json` 输出 UTF-8（冻结版也强制控制台 UTF-8，避免中文管道乱码）。`add` 在写入后调用 `manager.add_room(..., start_worker=False)`，不会在添加时意外开始录制；`run` 是阻塞式监控，Ctrl+C 优雅停止。`add --mode always|dance` 选项；`--no-auto` 只监控不自动录；`--record-replay` 允许录制轮播。
 - `docs/screenshots/` 下的 workbench、workbench-dark、library、studio 和 preferences 为开发分支的原生窗口截图，使用模拟房间和本地合成视频。未使用用户录播或真实配置。Windows 截取移出屏幕的窗口可能得到纯白图片，需逐张检查。
 
-#### 5.8.1 多文件舞蹈合集（本地开发）
+#### 5.8.1 多文件舞蹈合集（1.8.0）
 
 - 录播库单选按房间号和开录当天匹配已入库视频，排除预录，Ctrl / Shift 多选时只采用选择的文件。默认录播文件名可恢复时间和旧文件的房间号，否则使用索引信息与文件修改时间。缺少房间号时不按相同昵称猜测。列表支持追加、移除、排序和进入智能切片修改后返回。返回录播库会关闭当前列表。
 - `compilation.py` 统一准备视频并导出，沿用 `clips.py` 的运行、取消和防覆盖逻辑。完整录播优先对比 H.264 / AAC 编码参数、头信息摘要和时间基再无损拼接。只取舞段或不兼容时，按首段尺寸等比补边、30 fps、H.264 逐段转换，音频统一 AAC 48 kHz 双声道，无音轨的视频在混合时补静音。AAC 编码延迟可能让边界时间戳重叠，拼接阶段允许封装器校正时间戳，最终验证时长和音视频轨。转码需临时空间。导出前及写入成片前检查文件状态和占用路径，成功才发布到新文件。不改断流合并或自动录制逻辑。
@@ -604,3 +603,10 @@ gh release view v1.7.0 --repo nianyumeng-carlos/StreamPick --json url,isDraft,is
 - 用户询问是否能直接拼接整段视频。核对 `stream_pick/gui/compilation.py` 与 `stream_pick/compilation.py`，默认使用「完整录播」，无需分析或标记。本次仅更新交接记录，未改程序。
 - 使用临时空索引调用 `compilation.prepare` 和 `compilation.export`，将上次的 8、9、7 秒三条合成示例直接无损拼接，输出「三段完整拼接-未剪辑.mp4」。ffprobe 时长 24.023 秒，含音视频，FFmpeg 全片解码与三份原片 SHA-256 校验通过。未重跑上一轮 154 项测试。
 - 本地分支 `feature/daily-compilation`，功能提交 `60c405a`。未推送或部署，未创建新标签，正式版仍为 [v1.7.1](https://github.com/nianyumeng-carlos/StreamPick/releases/tag/v1.7.1)，上次核验附件 `uploaded`。等待用户明确上线指令。
+
+### 2026-12-24 12:52 同日合集和完整录播直接拼接上线
+
+- 用户确认上线此前演示的同日合集功能。跨文件拼接为新功能，版本定为 1.8.0。用户问过是否必须剪辑，继续以「完整录播」为默认模式。发布前检查远端 `main` 为 `fe8c412`，此前最新发布为 [v1.7.1](https://github.com/nianyumeng-carlos/StreamPick/releases/tag/v1.7.1)，未发现同名标签或发布。
+- 本次沿用 `feature/daily-compilation` 已验证的功能提交 `60c405a`，更新了 `stream_pick/__init__.py`、`README.md`、`AGENTS.md` 和 `PROJECT_HANDOVER.md`。未调整自动录制、检测逻辑或用户配置。
+- 发布前执行 `python -m unittest discover -s tests -v`，154 项全部通过，无跳过。`python -m compileall -q stream_pick tests` 与 `git diff --check` 通过。使用临时索引按同日归组并从中选择三条无标记示例，默认无损拼接得到 24.023 秒带音轨的 MP4。FFmpeg 全片解码无报错，源文件哈希不变。
+- 确认运行目录中的 13 个文件与 1.7.1 对应，上一版 ZIP 的 SHA-256 也与发布时相同。执行 `powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build.ps1` 构建独立版本，待核验包和发布结果。

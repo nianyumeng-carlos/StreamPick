@@ -1,4 +1,6 @@
-# 拾流 StreamPick 1.7.1
+# 拾流 StreamPick 1.8.0
+
+**[同日合集](#同日合集)** 在录播库选中一条视频，点击「同日合集」，即可按时间排列同一主播当天的录播。默认直接拼接完整视频，无需剪辑。也支持多选文件或仅导出标记舞段。
 
 **历史与切片** 支持从完整录播中定位舞蹈、预览画面、调整起止点，按需导出单段、多个独立视频或一个合集。所有分析和标记都在本机完成。详见[切片操作](#历史与切片)。
 
@@ -47,7 +49,7 @@
 
 ### 使用发布包
 
-1. 解压 `StreamPick-1.7.1-win64.zip`，双击 `StreamPick.exe`。
+1. 解压 `StreamPick-1.8.0-win64.zip`，双击 `StreamPick.exe`。
 2. 确保系统中有 FFmpeg：
    - 程序会自动在 `PATH`、程序目录、WinGet、Chocolatey、Scoop 等位置查找 `ffmpeg.exe`；
    - 也可以把 `ffmpeg.exe` 放在 `StreamPick.exe` 同目录，或下载 [FFmpeg](https://www.gyan.dev/ffmpeg/builds/) 后在“设置 → FFmpeg”里指定；
@@ -104,7 +106,7 @@ python -m stream_pick --config my.json check tiktok:laras.sterni
 
 录制需要 `ffmpeg.exe`。切片和自动合并还需要 `ffprobe.exe`，播放选段使用同目录的 `ffplay.exe`。建议使用包含这三个工具与 libx264 的完整 FFmpeg。没有 ffprobe 时保留重连分段。历史、时间轴和标记存放在配置旁的 `config.history.sqlite3`，与原片路径关联。移动原片后需重新导入分析。
 
-### 同日合集（开发版）
+### 同日合集
 
 在录播库中选中一条视频，点「同日合集」即可查看同一房间当天的全部已入库录播。程序按开录时间排序，自动排除单独的预录文件。旧视频可先扫描录制目录。默认文件名中的日期和时间优先，无法识别时使用本地文件修改时间。没有可识别房间号的文件需要手动选择。
 
@@ -284,7 +286,7 @@ StreamPick/
 │  ├─ cli.py                    命令行实现
 │  ├─ gui/                      Tkinter 双栏工作台、录播库、剪辑器、设置、日志和对话框
 │  └─ ffmpeg_utils.py           FFmpeg 自动查找与版本探测
-├─ tests/                       单元测试（144 项）
+├─ tests/                       单元测试（154 项）
 ├─ assets/                      应用图标
 ├─ docs/screenshots/            README 截图
 └─ scripts/build.ps1            PyInstaller 打包脚本
@@ -301,7 +303,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build.ps1
 .\scripts\build.ps1 -BundleFfmpeg
 ```
 
-打包脚本会生成 `release\StreamPick-1.7.1\`（含 `StreamPick.exe`、`stream-pick.exe`、README 和截图）以及 `release\StreamPick-1.7.1-win64.zip`。组装发布目录时只会覆盖程序文件、README、LICENSE 和 docs，会保留已有的 `recordings\`、`config.json` 与日志，避免重新打包误删用户数据。发布包打包了 MediaPipe、OpenCV、Streamlink、yt-dlp、xhshow，可执行文件和压缩包体积较大；程序运行时会先解压到 `C:\Users\Public\StreamPick\runtime`。默认不内嵌 FFmpeg，以控制体积；可用 `-BundleFfmpeg` 或手动将 `ffmpeg.exe` 放入发布目录。
+打包脚本会生成 `release\StreamPick-1.8.0\`（含 `StreamPick.exe`、`stream-pick.exe`、README 和截图）以及 `release\StreamPick-1.8.0-win64.zip`。组装发布目录时只会覆盖程序文件、README、LICENSE 和 docs，会保留已有的 `recordings\`、`config.json` 与日志，避免重新打包误删用户数据。发布包打包了 MediaPipe、OpenCV、Streamlink、yt-dlp、xhshow，可执行文件和压缩包体积较大；程序运行时会先解压到 `C:\Users\Public\StreamPick\runtime`。默认不内嵌 FFmpeg，以控制体积；可用 `-BundleFfmpeg` 或手动将 `ffmpeg.exe` 放入发布目录。
 
 > 注意：打包脚本保存为 UTF-8 with BOM，以确保 Windows PowerShell 5.1 正确解析中文提示；如果编辑后 BOM 丢失，脚本可能因编码问题启动失败。
 
@@ -328,7 +330,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build.ps1
 
 - 1.7.1 修复仅跳舞模式在膝盖出画时，节拍很强但动作和综合分持续为零的一类漏录。保留原有的灵敏度、确认时长、停舞收尾和循环重播保护。
 
+- 1.8.0 新增同日合集和跨文件拼接。可按房间和日期归组、手动多选、调整顺序、编辑舞段后返回合集。编码兼容时优先无损拼接，必要时统一转码为 MP4。
+
 ## 验证情况
+
+- 1.8.0 的 154 项测试全部通过。新增覆盖同日归组、不同平台、FLV 转 MP4、手动多选、混合分辨率和静音视频、切片标记、文件占用、取消与重名保护。三段分别为 8、9、7 秒的示例视频直接拼接得到约 24 秒的完整音视频，原片哈希未变化。
 
 - 1.7.1 的 144 项测试全部通过。新增测试覆盖只拍到大腿的舞动、房间自动开录流程、单次侧倾、挥手、镜头平移、明暗闪烁、重连和循环重播。用一段已知舞蹈模拟三种裁切幅度，低灵敏度、连续 5 秒确认时，三个版本的画面均通过开录判定。此前的三段空椅与吃饭回归片段均未触发。
 
