@@ -1,6 +1,6 @@
 # StreamPick 项目交接与长期会话记忆
 
-> 最后更新：2026-12-24 12:52（Asia/Shanghai）
+> 最后更新：2026-12-24 13:22（Asia/Shanghai）
 > 维护对象：后续接手本项目的任意 AI / Agent / 开发者
 > 项目目录：`D:\AISL\StreamPick`
 > GitHub：<https://github.com/nianyumeng-carlos/StreamPick>
@@ -14,12 +14,12 @@
 
 ## 1. 当前状态快照
 
-- 准备发布 **1.8.0**。`feature/daily-compilation` 基于 `main` 的 `fe8c412`，功能提交 `60c405a`，上次交接 `2b10ea9`。用户已确认上线同日合集，默认完整拼接。1.7.1 在本机及 GitHub 的正式包保留。
-- 最新正式发布 [v1.7.1](https://github.com/nianyumeng-carlos/StreamPick/releases/tag/v1.7.1) 于 2026-12-24 04:58（Asia/Shanghai）上线。已核验 GitHub 最新版，`isDraft=false`、`isPrerelease=false`、附件 `state=uploaded`，公开链接匿名请求返回 HTTP 206 和 ZIP 文件头。
-- [StreamPick-1.7.1-win64.zip](https://github.com/nianyumeng-carlos/StreamPick/releases/download/v1.7.1/StreamPick-1.7.1-win64.zip) 共 326,465,585 字节，远端与本地 SHA-256 均为 `e750a359946dfbee573e3e534e5e2712c7435636bf3a1dc1e35cf3cdf39961ee`。已验证历史视频裁切对照，后续可在相同构图下做直播开录实测。
+- 当前版本 **1.8.0**，分支 `main`，发布提交 `728da1f`，标签 `v1.8.0`，合集功能提交 `60c405a`。已快进合并 `feature/daily-compilation` 并推送。本机程序与 GitHub 发布包一致。
+- 最新正式发布 [v1.8.0](https://github.com/nianyumeng-carlos/StreamPick/releases/tag/v1.8.0) 于 2026-12-24 13:22（Asia/Shanghai）上线。GitHub 已核验 `isDraft=false`、`isPrerelease=false`、附件 `state=uploaded`，匿名下载链接返回 HTTP 206 和 ZIP 文件头。
+- [StreamPick-1.8.0-win64.zip](https://github.com/nianyumeng-carlos/StreamPick/releases/download/v1.8.0/StreamPick-1.8.0-win64.zip) 共 328,590,076 字节，本地与 GitHub SHA-256 均为 `9d56d08abff2c0cafbb16f81b5a8a6822ed3691f7b8a0b5bb6ba4b0d9ef9740f`。后续可用整日长录播验证实际转码耗时与磁盘占用。
 - 1.8.0 发布前运行 `python -m unittest discover -s tests -v`，**154 项全部通过，无跳过**。实测无标记的 8、9、7 秒示例直接无损拼接为 24.023 秒，带声音、全片可解码、源文件哈希不变。演示在 `D:\AISL\拾流合集演示\`。
 - 配置：打包版为 `%APPDATA%\StreamPick\config.json`（格式版本 2）；日志在 `%APPDATA%\StreamPick\logs\stream-pick.log`
-- 2026-12-24 本机运行目录 `release\StreamPick\` 已更新为 **1.7.1**，与 `release\StreamPick-1.7.1\` 的 13 个程序及文档文件逐项校验一致。安装时未发现拾流进程。原用户配置、录播和日志保留。上一正式版的程序仍在 `release\StreamPick-1.7.0\`。
+- 2026-12-24 本机运行目录 `release\StreamPick\` 已更新到 **1.8.0**，与 `release\StreamPick-1.8.0\` 的 13 个程序及文档文件逐项校验一致。原用户配置、录播、日志保留。上一正式版仍在 `release\StreamPick-1.7.1\`，旧 ZIP 已核对发布时的 SHA-256。
 - 项目迁移（2026-12-22 20:22）：主项目、图标概念目录和训练计划已从 `D:\AIJM\AITRA` 迁移到 `D:\AISL`；`D:\AISL\StreamPick\` 是当前项目目录。用户配置 `record_root` 已更新为 `D:\AISL\StreamPick\release\StreamPick\recordings`，原配置备份为 `%APPDATA%\StreamPick\config.before-move-20261222.json`。`D:\AIJM\AITRA` 只保留无关文件（`work`、pelican、考勤表），未迁移。
 - 本地 1.7.0 已处理第 7 节列出的评审问题。用户明确目前没有训练计划，未进行训练或采集。
 - 双栏工作台与专业剪辑界面随 1.7.0 发布。旧版 1.7.0 本机程序和同名 ZIP 保存在 `release\backup-pre-workbench-1.7.0\`。后续可用真实平台直播长录验证封面、预录和舞段识别边界。
@@ -610,3 +610,5 @@ gh release view v1.7.0 --repo nianyumeng-carlos/StreamPick --json url,isDraft,is
 - 本次沿用 `feature/daily-compilation` 已验证的功能提交 `60c405a`，更新了 `stream_pick/__init__.py`、`README.md`、`AGENTS.md` 和 `PROJECT_HANDOVER.md`。未调整自动录制、检测逻辑或用户配置。
 - 发布前执行 `python -m unittest discover -s tests -v`，154 项全部通过，无跳过。`python -m compileall -q stream_pick tests` 与 `git diff --check` 通过。使用临时索引按同日归组并从中选择三条无标记示例，默认无损拼接得到 24.023 秒带音轨的 MP4。FFmpeg 全片解码无报错，源文件哈希不变。
 - 确认运行目录中的 13 个文件与 1.7.1 对应，上一版 ZIP 的 SHA-256 也与发布时相同。执行 `powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build.ps1` 构建独立版本，待核验包和发布结果。
+- `StreamPick-1.8.0-win64.zip` 为 328,590,076 字节，SHA-256 `9d56d08abff2c0cafbb16f81b5a8a6822ed3691f7b8a0b5bb6ba4b0d9ef9740f`。核对 ZIP 所有 13 个文件与构建产物一致，无用户配置、日志或录播，确认打包版包含合集模块。临时空配置下主窗口响应并正常退出，日志无报错。CLI 显示 1.8.0，分析 6 秒合成示例与导出两段 2.543 秒合集成功，原片未改。安装前检查无拾流进程，只更新程序及文档，复核 13 个文件和配置。
+- `main` 和 `v1.8.0` 原子推送成功，发布提交 `728da1f`。首次上传返回 EOF，确认草稿无附件后，使用 `gh release upload` 补传同一份 ZIP。核对大小及 SHA-256 后公开为最新版。2026-12-24 13:22（Asia/Shanghai）正式发布 [v1.8.0](https://github.com/nianyumeng-carlos/StreamPick/releases/tag/v1.8.0)，`gh release view v1.8.0 --json url,tagName,isDraft,isPrerelease,assets,publishedAt` 显示 `isDraft=false`、`isPrerelease=false`、附件 `state=uploaded`。无标签查询也返回 v1.8.0。公开下载的匿名范围请求返回 HTTP 206，文件头 `50 4B 03 04`。未开展真实全天大文件压力测试。发布结果另行提交，不改标签。
