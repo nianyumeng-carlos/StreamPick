@@ -1003,7 +1003,6 @@ def _fetch_bilibili_room(
     cover = str(data.get("user_cover") or "")
     uid = str(data.get("uid") or "")
     live_status = int(data.get("live_status") or 0)
-    short_id = str(data.get("short_id") or "")
     real_room_id = str(data.get("room_id") or native)
     streamer = ""
     if uid:
@@ -1028,7 +1027,7 @@ def _fetch_bilibili_room(
             title=title,
             streamer=streamer,
             cover=cover,
-            live_id=short_id or real_room_id,
+            live_id=real_room_id,
             channel_uid=uid,
             input_ref=f"https://live.bilibili.com/{native}",
         )
@@ -1099,7 +1098,7 @@ def _fetch_bilibili_room(
         qualities=qualities,
         lines=lines,
         cover_url=cover,
-        live_id=short_id or real_room_id,
+        live_id=real_room_id,
         channel_uid=uid,
         input_ref=f"https://live.bilibili.com/{native}",
     )

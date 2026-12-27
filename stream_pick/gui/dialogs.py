@@ -8,10 +8,11 @@ import tkinter as tk
 from tkinter import messagebox, ttk
 from typing import Any, Callable
 
+from ..danmaku import PROVIDERS
 from ..models import RoomInfo
 from ..platforms import platform_info, room_native_id, room_platform
 from .theme import ui, FONT_FAMILY, apply_dark_titlebar, font
-from .widgets import center_window, open_path, truncate
+from .widgets import ScrollableFrame, center_window, chat_switch, open_path, truncate
 
 AUTO_LABEL = "自动选择"
 RECORD_MODE_ALWAYS = "全程录制"
@@ -43,7 +44,11 @@ class AddRoomDialog(tk.Toplevel):
         self._placeholder_active = True
         self._closed = False
         self._build()
-        center_window(self, parent, 620, 700)
+        self.update_idletasks()
+        width = min(max(620, self.scroller.inner.winfo_reqwidth()+72), self.winfo_screenwidth()-36)
+        height = min(max(700, self.scroller.inner.winfo_reqheight()+self.footer.winfo_reqheight()+50),
+                     self.winfo_screenheight()-100)
+        center_window(self, parent, width, height)
         self.protocol("WM_DELETE_WINDOW", self._cancel)
         self.bind("<Escape>", lambda _e: self._cancel())
         apply_dark_titlebar(self)
@@ -53,8 +58,11 @@ class AddRoomDialog(tk.Toplevel):
 
     # ------------------------------------------------------------------ UI
     def _build(self) -> None:
-        wrap = tk.Frame(self, bg=ui.BG)
-        wrap.pack(fill="both", expand=True, padx=28, pady=22)
+        outer = tk.Frame(self, bg=ui.BG)
+        outer.pack(fill="both", expand=True, padx=22, pady=13)
+        self.scroller = ScrollableFrame(outer, bg=ui.BG)
+        self.bind("<MouseWheel>", self.scroller._on_wheel)
+        wrap = self.scroller.inner
 
         tk.Label(
             wrap, text="添加直播间", bg=ui.BG, fg=ui.TEXT, font=font(17, "bold"), anchor="w"
@@ -140,6 +148,7 @@ class AddRoomDialog(tk.Toplevel):
         checks.grid(row=0, column=0, columnspan=3, sticky="w")
         self.auto_var = tk.BooleanVar(value=True)
         self.replay_var = tk.BooleanVar(value=False)
+        self.chat_var = tk.BooleanVar(value=False)
         ttk.Checkbutton(
             checks,
             text="自动监控并录制",
@@ -148,10 +157,13 @@ class AddRoomDialog(tk.Toplevel):
         ).pack(side="left")
         ttk.Checkbutton(
             checks,
-            text="同时录制轮播/重播",
+            text="录制轮播/重播",
             variable=self.replay_var,
             style="Card.TCheckbutton",
         ).pack(side="left", padx=(22, 0))
+
+        self.chat = chat_switch(checks, self.chat_var, state="disabled")
+        self.chat.pack(side="left", padx=(14, 0))
 
         tk.Label(body, text="录制模式", bg=ui.CARD, fg=ui.TEXT_SOFT, font=font(10)).grid(
             row=1, column=0, sticky="w", pady=(12, 0)
@@ -202,8 +214,9 @@ class AddRoomDialog(tk.Toplevel):
         ).grid(row=4, column=0, columnspan=3, sticky="w", pady=(10, 0))
 
         # 底部按钮
-        footer = tk.Frame(wrap, bg=ui.BG)
-        footer.pack(side="bottom", fill="x", pady=(20, 0))
+        self.footer = footer = tk.Frame(outer, bg=ui.BG)
+        footer.pack(side="bottom", fill="x", pady=(10, 0))
+        self.scroller.pack(fill="both", expand=True)
         self.add_button = ttk.Button(
             footer, text="添加到列表", style="Accent.TButton", command=self._add, state="disabled"
         )
@@ -245,6 +258,8 @@ class AddRoomDialog(tk.Toplevel):
             return
         self._busy = True
         self.info = None
+        self.chat.configure(state="disabled")
+        self.chat_var.set(False)
         self.add_button.configure(state="disabled")
         self.query_button.configure(state="disabled")
         self._reset_preview()
@@ -289,6 +304,11 @@ class AddRoomDialog(tk.Toplevel):
     def _on_query_ok(self, info: RoomInfo) -> None:
         self._finish_query()
         self.info = info
+        supported = info.platform in PROVIDERS
+        self.chat.configure(state="normal" if supported else "disabled",
+                            text="同步录制弹幕" if supported else "暂不支持弹幕")
+        if not supported:
+            self.chat_var.set(False)
         name = info.streamer or "未知主播"
         status_text, color = _status_palette(info.status)
         platform = platform_info(info.platform)
@@ -332,6 +352,8 @@ class AddRoomDialog(tk.Toplevel):
     def _on_query_error(self, exc: BaseException) -> None:
         self._finish_query()
         self.info = None
+        self.chat.configure(state="disabled")
+        self.chat_var.set(False)
         self._reset_preview()
         self.add_button.configure(state="disabled")
         message = str(exc) or exc.__class__.__name__
@@ -352,6 +374,7 @@ class AddRoomDialog(tk.Toplevel):
                 quality=quality,
                 cdn=cdn,
                 record_replay=bool(self.replay_var.get()),
+                record_danmaku=bool(self.chat_var.get()),
                 record_mode=(
                     "dance" if self.mode_var.get() == RECORD_MODE_DANCE else "always"
                 ),
@@ -397,7 +420,10 @@ class EditRoomDialog(tk.Toplevel):
         self._on_changed = on_changed
         self._closed = False
         self._build()
-        center_window(self, parent, 620, 690)
+        self.update_idletasks()
+        width = min(max(620, self.scroller.inner.winfo_reqwidth()+72), self.winfo_screenwidth()-36)
+        height = min(self.scroller.inner.winfo_reqheight()+self.footer_height()+48, self.winfo_screenheight()-100)
+        center_window(self, parent, width, height)
         self.protocol("WM_DELETE_WINDOW", self._close)
         self.bind("<Escape>", lambda _e: self._close())
         apply_dark_titlebar(self)
@@ -405,8 +431,11 @@ class EditRoomDialog(tk.Toplevel):
 
     def _build(self) -> None:
         data = self.data
-        wrap = tk.Frame(self, bg=ui.BG)
-        wrap.pack(fill="both", expand=True, padx=28, pady=22)
+        outer = tk.Frame(self, bg=ui.BG)
+        outer.pack(fill="both", expand=True, padx=22, pady=13)
+        self.scroller = ScrollableFrame(outer, bg=ui.BG)
+        self.bind("<MouseWheel>", self.scroller._on_wheel)
+        wrap = self.scroller.inner
 
         head = tk.Frame(wrap, bg=ui.BG)
         head.pack(fill="x")
@@ -440,7 +469,7 @@ class EditRoomDialog(tk.Toplevel):
             padx=12,
             pady=9,
             wraplength=510,
-        ).pack(fill="x", pady=(14, 16))
+        ).pack(fill="x", pady=(7, 8))
 
         section = tk.Frame(
             wrap, bg=ui.CARD, highlightbackground=ui.BORDER, highlightthickness=1
@@ -458,7 +487,7 @@ class EditRoomDialog(tk.Toplevel):
         ).pack(side="left")
         ttk.Checkbutton(
             checks,
-            text="同时录制轮播/重播",
+            text="录制轮播/重播",
             variable=self.replay_var,
             style="Card.TCheckbutton",
         ).pack(side="left", padx=(22, 0))
@@ -528,6 +557,11 @@ class EditRoomDialog(tk.Toplevel):
             ).grid(row=4, column=0, columnspan=2, sticky="w", pady=(10, 0))
 
         room = self.manager.get_room(self.room_id)
+        supported = room.platform in PROVIDERS
+        self.chat_var = tk.BooleanVar(value=room.record_danmaku and supported)
+        self.chat = chat_switch(checks, self.chat_var, text="同步录制弹幕" if supported else "暂不支持弹幕",
+                                state="normal" if supported else "disabled")
+        self.chat.pack(side="left", padx=(14, 0))
         row = tk.Frame(body, bg=ui.CARD)
         row.grid(row=5, column=0, columnspan=2, sticky="w", pady=(12, 0))
         levels = {"": "跟随全局", "low": "低", "normal": "标准", "high": "高"}
@@ -549,14 +583,23 @@ class EditRoomDialog(tk.Toplevel):
         tk.Label(body, text="单位为秒，留空跟随全局。确认 2–60，收尾 5–300，预录 0–30。",
                  bg=ui.CARD, fg=ui.MUTED, font=font(9)).grid(row=6, column=0, columnspan=2, sticky="w", pady=(6, 0))
 
+        tk.Label(body, text="自动录制时段", bg=ui.CARD, fg=ui.TEXT_SOFT, font=font(10)).grid(
+            row=7, column=0, sticky="w", pady=(10, 0))
+        self.window = tk.StringVar(value=room.schedule)
+        ttk.Entry(body, textvariable=self.window, width=30).grid(
+            row=7, column=1, sticky="w", padx=(14, 0), pady=(10, 0))
+        tk.Label(body, text="留空全天。例 18:00-02:00，多个时段用逗号隔开。到点结束自动录制。",
+                 bg=ui.CARD, fg=ui.MUTED, font=font(9)).grid(
+            row=8, column=0, columnspan=2, sticky="w", pady=(4, 0))
+
         # 保存目录
         folder = str(data.get("folder") or "")
         box = tk.Frame(
             wrap, bg=ui.CARD, highlightbackground=ui.BORDER, highlightthickness=1
         )
-        box.pack(fill="x", pady=(14, 0))
+        box.pack(fill="x", pady=(8, 0))
         fbody = tk.Frame(box, bg=ui.CARD)
-        fbody.pack(fill="x", padx=16, pady=11)
+        fbody.pack(fill="x", padx=16, pady=7)
         tk.Label(fbody, text="录制目录", bg=ui.CARD, fg=ui.TEXT_SOFT, font=font(10)).pack(
             anchor="w"
         )
@@ -577,8 +620,8 @@ class EditRoomDialog(tk.Toplevel):
             command=lambda: open_path(folder),
         ).pack(side="right")
 
-        footer = tk.Frame(wrap, bg=ui.BG)
-        footer.pack(side="bottom", fill="x", pady=(20, 0))
+        self.footer = footer = tk.Frame(outer, bg=ui.BG)
+        footer.pack(side="bottom", fill="x", pady=(10, 0))
         ttk.Button(
             footer, text="移除直播间", style="Remove.TButton", command=self._remove
         ).pack(side="left")
@@ -590,9 +633,13 @@ class EditRoomDialog(tk.Toplevel):
         )
 
         self.status_label = tk.Label(
-            wrap, text="", bg=ui.BG, fg=ui.MUTED, font=font(9), anchor="w"
+            outer, text="", bg=ui.BG, fg=ui.MUTED, font=font(9), anchor="w"
         )
         self.status_label.pack(side="bottom", fill="x", pady=(8, 0))
+        self.scroller.pack(fill="both", expand=True)
+
+    def footer_height(self):
+        return self.footer.winfo_reqheight() + self.status_label.winfo_reqheight()
 
     def _save(self) -> None:
         quality = self.quality_var.get()
@@ -609,10 +656,12 @@ class EditRoomDialog(tk.Toplevel):
             self.manager.update_room(
                 self.room_id,
                 detection=detection,
+                time_window=self.window.get(),
                 auto_record=bool(self.auto_var.get()),
                 quality=quality,
                 cdn=cdn,
                 record_replay=bool(self.replay_var.get()),
+                record_danmaku=bool(self.chat_var.get()),
                 record_mode=(
                     "dance" if self.mode_var.get() == RECORD_MODE_DANCE else "always"
                 ),

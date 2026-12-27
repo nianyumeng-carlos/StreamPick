@@ -534,6 +534,7 @@ class SettingsPage(tk.Frame):
             ctrl,
             text="开机时自动启动（最小化到托盘）",
             variable=self.var_launch_at_startup,
+            state="disabled" if getattr(self.app, "preview", False) else "normal",
             style="Card.TCheckbutton",
         ).pack(anchor="w")
 
@@ -805,7 +806,8 @@ class SettingsPage(tk.Frame):
 
         previous = self.manager.get_settings()
         try:
-            set_launch_at_startup(settings.launch_at_startup)
+            if not getattr(self.app, "preview", False):
+                set_launch_at_startup(settings.launch_at_startup)
         except Exception as exc:  # noqa: BLE001
             self._set_status(f"保存失败：无法更新开机启动项（{exc}）", ui.RED)
             return
@@ -814,7 +816,8 @@ class SettingsPage(tk.Frame):
             self.manager.update_settings(settings)
         except Exception as exc:  # noqa: BLE001
             try:
-                set_launch_at_startup(previous.launch_at_startup)
+                if not getattr(self.app, "preview", False):
+                    set_launch_at_startup(previous.launch_at_startup)
             except Exception:  # noqa: BLE001
                 pass
             self._set_status(f"保存失败：{exc}", ui.RED)

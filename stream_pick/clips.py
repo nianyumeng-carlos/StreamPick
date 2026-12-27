@@ -8,6 +8,7 @@ import threading
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
+from . import danmaku
 from .dance import (DANCE_THRESHOLDS, DETECT_AUDIO_RATE, DETECT_VIDEO_FPS,
                     DETECT_VIDEO_HEIGHT, DETECT_VIDEO_WIDTH, DanceDetector, np)
 from .library import EXPORT_FOLDER
@@ -131,21 +132,26 @@ def analyze(ffmpeg, path, media, cancel, report, detector_factory=DanceDetector)
     return samples
 
 
+def seek_input(t):
+    # Seeking to zero can skip the first GOP of FLVs with a positive start PTS.
+    return ["-ss", str(t)] if t > 0 else []
+
+
 def preview(ffmpeg, path, t, *, small=False):
     scale = "128:72" if small else "960:540"
-    cmd = [str(ffmpeg), "-v", "error", "-nostdin", "-ss", str(max(0, t)), "-i", str(path),
+    cmd = [str(ffmpeg), "-v", "error", "-nostdin", *seek_input(t), "-i", str(path),
            "-frames:v", "1", "-vf", f"scale={scale}:force_original_aspect_ratio=decrease",
            "-f", "image2pipe", "-c:v", "png", "pipe:1"]
     return subprocess.run(cmd, capture_output=True, timeout=15, creationflags=HIDDEN).stdout
 
 
-def run_export(cmd, cancel, target, reserve, update):
+def run_export(cmd, cancel, target, reserve, update, *, cwd=None):
     check_cancelled(cancel)
     check_space(target.parent, reserve)
     with tempfile.TemporaryFile() as err:
         with subprocess.Popen(
             cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=err,
-            creationflags=HIDDEN
+            creationflags=HIDDEN, cwd=cwd
         ) as proc:
             def drain():
                 for line in proc.stdout:
@@ -186,16 +192,19 @@ def publish_export(temp, folder, stem, suffix):
 
 
 def export(ffmpeg, path, ranges, cancel, report, *, precise=True, combine=False,
-           reserve=1024, folder=None):
+           reserve=1024, folder=None, burn=False):
     """Validate staged outputs before publishing. Never edit the input."""
+    path = Path(path).resolve()
     media = probe(ffmpeg, path)
     ranges = normalize_ranges(ranges, media["duration"])
     if not media["video"] or not ranges:
         raise ValueError("请选择有效的视频片段")
-    folder = folder or path.parent / EXPORT_FOLDER
+    folder = (folder or path.parent / EXPORT_FOLDER).resolve()
     folder.mkdir(exist_ok=True, parents=True)
     stem = sanitize_component(path.stem, max_len=80)
-    precise = precise or combine
+    precise = precise or combine or burn
+    if burn:
+        stem += "-带弹幕"
     ext = ".mp4" if precise else ".mkv"
     base = [str(ffmpeg), "-nostdin", "-v", "error", "-n", "-progress", "pipe:1"]
     duration = sum(end - start for start, end in ranges)
@@ -203,23 +212,29 @@ def export(ffmpeg, path, ranges, cancel, report, *, precise=True, combine=False,
     done = 0.
     with tempfile.TemporaryDirectory(dir=folder, prefix=".clips-") as tmp:
         files = []
+        if burn:
+            danmaku.stage(path, tmp, danmaku.track_stamp(path))
         for i, (start, end) in enumerate(ranges, 1):
             target = Path(tmp) / f"{i:04d}{ext}"
-            cmd = base + ["-ss", str(start), "-i", str(path), "-t", str(end - start),
+            cmd = base + seek_input(start) + ["-i", str(path), "-t", str(end - start),
                           "-map", "0:v:0", "-map", "0:a:0?"]
             if precise:
-                cmd += ["-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2", "-c:v", "libx264",
+                vf = "pad=ceil(iw/2)*2:ceil(ih/2)*2"
+                if burn:
+                    vf += "," + danmaku.overlay(start)
+                cmd += ["-vf", vf, "-c:v", "libx264",
                         "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p",
                         "-threads", "4", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"]
             else:
                 cmd += ["-c", "copy", "-avoid_negative_ts", "make_zero"]
             run_export(cmd + [str(target)], cancel, target, reserve,
-                 lambda t: report(min(.99, (done + min(t, end-start))/total), f"正在导出 {i}/{len(ranges)}"))
+                 lambda t: report(min(.99, (done + min(t, end-start))/total), f"正在导出 {i}/{len(ranges)}"), cwd=tmp if burn else None)
             output = probe(ffmpeg, target)
             if (not output["video"] or media["audio"] != output["audio"] or
                     (precise and abs(output["duration"] - (end-start)) > max(.5, (end-start)*.01))):
                 raise ValueError("切片音视频轨或时长校验失败，请检查源文件")
-            files.append((target, f"{stem}-舞段{i:02d}-{int(start)}s"))
+            whole = burn and not start and end == media["duration"]
+            files.append((target, stem if whole else f"{stem}-舞段{i:02d}-{int(start)}s"))
             done += end - start
         if combine and len(files) > 1:
             listing = Path(tmp) / "list.txt"

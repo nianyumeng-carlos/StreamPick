@@ -11,10 +11,21 @@ $ReleaseName = "StreamPick-$Version-win64"
 $ReleaseDir = Join-Path $Root "release\StreamPick-$Version"
 $ZipPath = Join-Path $Root "release\$ReleaseName.zip"
 
+# Only ship reviewed documentation. Local QA reports and old diagnostic images stay out.
+function Copy-StreamPickPublicDocs([string]$Destination) {
+    $images = Join-Path $Destination 'screenshots'
+    New-Item -ItemType Directory -Force -Path $images | Out-Null
+    Copy-Item -LiteralPath 'docs/2.0.md' -Destination $Destination -Force
+    foreach ($image in @('review-2', 'pins-2', 'danmaku-2', 'web-chat-2', 'workbench',
+                         'workbench-dark', 'studio', 'library', 'preferences', 'dance-settings')) {
+        Copy-Item -LiteralPath "docs/screenshots/$image.png" -Destination $images -Force
+    }
+}
+
 Push-Location $Root
 try {
     Write-Host "==> 检查构建依赖" -ForegroundColor Cyan
-    python -c "import PyInstaller, PIL, pystray, numpy, mediapipe, requests, streamlink, yt_dlp, xhshow" 2>$null
+    python -c "import PyInstaller, PIL, pystray, numpy, mediapipe, requests, websocket, playwright.sync_api, streamlink, yt_dlp, xhshow" 2>$null
     if ($LASTEXITCODE -ne 0) {
         throw "缺少构建依赖，请先运行：python -m pip install -r requirements-build.txt"
     }
@@ -31,6 +42,7 @@ try {
         --add-data "assets\icon.png;assets" `
         --hidden-import pystray `
         --hidden-import pystray._win32 `
+        --collect-data playwright `
         --collect-all streamlink `
         --collect-all yt_dlp `
         --collect-all xhshow `
@@ -53,6 +65,7 @@ try {
         --name stream-pick `
         --runtime-tmpdir "C:\Users\Public\StreamPick\runtime" `
         --icon "assets\icon.ico" `
+        --collect-data playwright `
         --collect-all streamlink `
         --collect-all yt_dlp `
         --collect-all xhshow `
@@ -80,7 +93,7 @@ try {
     Copy-Item -LiteralPath "LICENSE" -Destination $ReleaseDir -Force
     $DocsTarget = Join-Path $ReleaseDir "docs"
     New-Item -ItemType Directory -Force -Path $DocsTarget | Out-Null
-    Copy-Item -Path "docs\*" -Destination $DocsTarget -Recurse -Force
+    Copy-StreamPickPublicDocs $DocsTarget
     New-Item -ItemType Directory -Force -Path (Join-Path $ReleaseDir "logs") | Out-Null
 
     if ($BundleFfmpeg) {
@@ -109,7 +122,7 @@ try {
     Copy-Item -LiteralPath "dist\stream-pick.exe" -Destination $StageDir
     Copy-Item -LiteralPath "README.md" -Destination $StageDir
     Copy-Item -LiteralPath "LICENSE" -Destination $StageDir
-    Copy-Item -LiteralPath "docs" -Destination $StageDir -Recurse
+    Copy-StreamPickPublicDocs (Join-Path $StageDir 'docs')
     New-Item -ItemType Directory -Force -Path (Join-Path $StageDir "logs") | Out-Null
     if ($BundleFfmpeg -and (Test-Path -LiteralPath (Join-Path $ReleaseDir "ffmpeg.exe"))) {
         foreach ($tool in @("ffmpeg.exe", "ffprobe.exe", "ffplay.exe")) {

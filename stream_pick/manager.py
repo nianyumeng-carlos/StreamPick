@@ -10,7 +10,7 @@ from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any, Callable
 
-from . import __version__
+from . import __version__, schedule
 from .config import (
     AppConfig,
     GlobalSettings,
@@ -35,6 +35,7 @@ from .platforms import (
     split_room_key,
 )
 from .recorder import RecorderSession
+from .web_chat import WebChat
 
 log = logging.getLogger("stream_pick")
 
@@ -269,7 +270,7 @@ class RoomWorker(threading.Thread):
             return False
         if info.status == "replay" and not cfg.record_replay:
             return False
-        if not cfg.auto_record or self.manual_paused:
+        if not cfg.auto_record or self.manual_paused or not schedule.allowed(cfg.schedule):
             return False
         if self.manual_force:
             return False
@@ -485,6 +486,8 @@ class RoomWorker(threading.Thread):
             self._handle_session_finished(session)
             session = None
         if session is not None:
+            if isinstance(session, RecorderSession):
+                session.chat_enabled = cfg.record_danmaku
             reason = ""
             if self._stop_event.is_set():
                 reason = self._stop_reason or "app_exit"
@@ -497,6 +500,8 @@ class RoomWorker(threading.Thread):
                     reason = "manual"
                 elif not cfg.auto_record and not started_manual:
                     reason = "auto_disabled"
+                elif not started_manual and not schedule.allowed(cfg.schedule):
+                    reason = "schedule_end"
                 elif (
                     cfg.record_mode == "dance"
                     and not started_manual
@@ -549,7 +554,7 @@ class RoomWorker(threading.Thread):
             return False
         if self.manual_force and not self.manual_paused:
             return True
-        if not (cfg.auto_record and not self.manual_paused):
+        if not (cfg.auto_record and not self.manual_paused and schedule.allowed(cfg.schedule)):
             return False
         if cfg.record_mode == "dance":
             return self._dance_ready()
@@ -693,6 +698,9 @@ class RoomWorker(threading.Thread):
             "quality": cfg.quality,
             "cdn": cfg.cdn,
             "record_replay": bool(cfg.record_replay),
+            "record_danmaku": cfg.record_danmaku,
+            "schedule": cfg.schedule,
+            "in_schedule": schedule.allowed(cfg.schedule),
             "record_mode": cfg.record_mode,
             "dance_mode": cfg.record_mode == "dance",
             "dance": dance_snap,
@@ -726,6 +734,7 @@ class RecorderManager:
     ) -> None:
         self.config_path = Path(config_path)
         self.library = Library(self.config_path)
+        self.web_chat = WebChat(self.config_path)
         self.monitor = monitor
         self._lock = threading.RLock()
         self._ffmpeg_lock = threading.Lock()
@@ -924,6 +933,7 @@ class RecorderManager:
         quality: str = "auto",
         cdn: str = "auto",
         record_replay: bool = False,
+        record_danmaku: bool = False,
         record_mode: str = "always",
         start_worker: bool = True,
     ) -> RoomConfig:
@@ -952,6 +962,7 @@ class RecorderManager:
                 quality=(quality or "auto").strip()[:80] or "auto",
                 cdn=(cdn or "auto").strip()[:40] or "auto",
                 record_replay=bool(record_replay),
+                record_danmaku=bool(record_danmaku),
                 record_mode=normalize_record_mode(record_mode),
                 platform=platform,
             )
@@ -981,8 +992,10 @@ class RecorderManager:
         quality: str | None = None,
         cdn: str | None = None,
         record_replay: bool | None = None,
+        record_danmaku: bool | None = None,
         record_mode: str | None = None,
         detection: dict | None = None,
+        time_window: str | None = None,
     ) -> RoomConfig:
         with self._lock:
             room = self.config.room(room_id)
@@ -996,10 +1009,17 @@ class RecorderManager:
                 room.quality = (quality or "auto").strip()[:80] or "auto"
             if cdn is not None:
                 room.cdn = (cdn or "auto").strip()[:40] or "auto"
+            if record_danmaku is not None:
+                room.record_danmaku = bool(record_danmaku)
             if record_replay is not None:
                 room.record_replay = bool(record_replay)
             if record_mode is not None:
                 room.record_mode = normalize_record_mode(record_mode)
+            if time_window is not None:
+                if len(time_window) > 200:
+                    raise ValueError("时段内容请限制在 200 字以内")
+                schedule.windows(time_window)
+                room.schedule = time_window.strip()
             if detection:
                 for key in ("dance_sensitivity", "dance_start_seconds", "dance_stop_seconds", "pre_roll_seconds"):
                     if key in detection:
@@ -1087,6 +1107,16 @@ class RecorderManager:
             worker.wake()
 
     # ------------------------------------------------------------- stats/snapshot
+    def pin(self, room_id: str) -> float:
+        with self._lock:
+            worker = self._workers.get(room_id)
+        if worker:
+            with worker._lock:
+                session = worker._session
+            if session:
+                return session.pin()
+        raise ValueError("请先开始录制")
+
     def active_paths(self) -> set[Path]:
         with self._lock:
             workers = list(self._workers.values())
@@ -1163,6 +1193,7 @@ class RecorderManager:
                     "quality": room.quality,
                     "cdn": room.cdn,
                     "record_replay": room.record_replay,
+                    "record_danmaku": room.record_danmaku,
                     "record_mode": room.record_mode,
                     "dance_mode": room.record_mode == "dance",
                     "dance": {
@@ -1224,5 +1255,6 @@ class RecorderManager:
             worker.join_all(timeout=max(0.05, deadline - time.monotonic()))
         with self._lock:
             self._workers.clear()
+        self.web_chat.shutdown()
         if self.monitor and self._persist():
             log.info("所有录制任务已停止，配置已保存")

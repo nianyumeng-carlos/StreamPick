@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import time
 from dataclasses import asdict, dataclass, field
 
@@ -128,3 +129,6 @@ class SegmentResult:
     duration: float = 0.0
     samples: list = field(default_factory=list)
     sensitivity: str = "normal"
+    pins: list = field(default_factory=list)
+    chat_stamp: tuple | None = None
+    file_stamp: os.stat_result | None = field(default=None, repr=False, compare=False)

@@ -15,11 +15,14 @@ from typing import Any
 from PIL import Image, ImageTk
 
 from ..app_paths import resource_path
+from ..config import normalize_proxy
+from ..danmaku import PROVIDERS
+from ..web_chat import HOSTS
 from ..naming import format_duration, human_size
 from ..platforms import platform_info, room_native_id, room_platform
 from .artwork import SKIES, glyph, landscape, load_cover, rounded
 from .theme import font, ui
-from .widgets import ScrollableFrame, open_path, truncate
+from .widgets import ScrollableFrame, chat_switch, open_path, truncate
 
 FILTERS = ("全部", "直播/轮播", "录制中", "未开播", "异常")
 
@@ -68,8 +71,10 @@ class RoomCard:
         self.primary_btn = ttk.Button(top, command=self._toggle_recording, cursor="hand2")
         self.primary_btn.pack(side="right", padx=(10, 0))
         for name, action in (("房间设置", self._edit), ("录制目录", self._open_folder)):
-            ttk.Button(top, text=name, command=action, style="Soft.TButton",
+            ttk.Button(top, text=name[-2:] if top.winfo_fpixels("1i") > 120 else name, command=action, style="Soft.TButton",
                        cursor="hand2").pack(side="right", padx=4)
+        self.pin_button = ttk.Button(top, text="打点  F8", style="Soft.TButton", cursor="hand2",
+                                     command=self.pin)
         self.name = label(top, size=18, bold=True, width=1)
         self.name.pack(fill="x", pady=(0, 4))
         self.meta = label(top, color=ui.MUTED, size=9, width=1)
@@ -94,13 +99,67 @@ class RoomCard:
         self.signal.pack(fill="x")
         self.metrics = label(detail, color=ui.TEXT_SOFT, size=9, width=1)
         self.metrics.pack(fill="x", pady=(6, 0))
-        self.note = label(self.outer, color=ui.MUTED, size=9, width=1)
-        self.note.pack(side="bottom", fill="x", pady=(9, 0))
+        status = panel(self.outer, side="bottom", pady=(9, 0))
+        self.chat_var = tk.BooleanVar(master=self.outer)
+        self.chat = chat_switch(status, self.chat_var, command=self._toggle_chat)
+        if data.get("platform", "huya") in PROVIDERS:
+            self.chat.pack(side="right", padx=(12, 0))
+        self.web_site = data.get("platform") if data.get("platform") in HOSTS else None
+        if self.web_site:
+            self.check_chat = ttk.Button(status, text="检查弹幕", style="TinyGhost.TButton",
+                                         command=self._check_chat, cursor="hand2")
+            self.check_chat.pack(side="right", padx=(6, 0))
+        self.note = label(status, color=ui.MUTED, size=9, width=1)
+        self.note.pack(fill="x", pady=3)
 
         self.hero = tk.Canvas(self.outer, bg=ui.CARD, bd=0, highlightthickness=0, width=1, height=1)
         self.hero.pack(fill="both", expand=True)
         self.hero.bind("<Configure>", self._paint)
         self.update(data, settings)
+
+    def pin(self):
+        from ..media import clock_text
+        try:
+            position = self.manager.pin(self.data["room_id"])
+            self._pin_tip = f"已打点   {clock_text(position)}    ·    录制完成后可在智能切片中回看"
+        except ValueError as exc:
+            self._pin_tip = str(exc)
+        self._pin_time = time.monotonic()
+        self.note.configure(text=self._pin_tip)
+
+    def _check_chat(self):
+        name = platform(self.data)
+        if not messagebox.askokcancel(
+                "检查直播间弹幕",
+                f"将用独立的浏览器窗口打开{name}直播间。请确认评论区有新消息，如平台要求登录或验证，请在官网完成。"
+                "\n\n浏览器会在本机的拾流专用目录保留登录状态。检查完请关闭这个窗口，录制将继续在后台接收。"
+                "其他正在录制的同平台房间会短暂重连，视频不受影响。",
+                parent=self.outer):
+            return
+        try:
+            self.manager.web_chat.show(self.web_site, self.data["room_id"],
+                                       normalize_proxy(self.manager.get_settings().proxy))
+        except (ValueError, RuntimeError) as exc:
+            messagebox.showerror("无法检查弹幕", str(exc), parent=self.outer)
+            return
+        self.note.configure(text="正在打开独立弹幕页")
+
+    def _toggle_chat(self):
+        enabled = self.chat_var.get()
+        try:
+            self.manager.update_room(self.data["room_id"], record_danmaku=enabled)
+        except Exception as exc:
+            self.chat_var.set(not enabled)
+            messagebox.showerror("弹幕设置未保存", str(exc), parent=self.outer)
+            return
+        if enabled:
+            self._pin_tip = ("弹幕开启  ·  录制时使用独立网页" if self.web_site else
+                             "弹幕开启    ·    正式录制时保存同名 ASS 字幕")
+        else:
+            self._pin_tip = "弹幕关闭    ·    已录内容保留"
+        self._pin_time = time.monotonic()
+        self.note.configure(text=self._pin_tip)
+        self.app.request_snapshot()
 
     def _cut(self):
         if self.latest:
@@ -172,6 +231,8 @@ class RoomCard:
         subtitle = "自动录制已开启" if room.get("auto_record") else "自动录制已关闭"
         if room.get("manual_paused"):
             title, subtitle = "已手动暂停", "本场自动录制已暂停，可手动恢复"
+        elif room.get("auto_record") and not room.get("in_schedule", True) and not rec:
+            title, subtitle = "等待自动录制时段", f"每天 {room['schedule']}    ·    可随时手动开始"
         elif checking:
             title = "已识别持续舞蹈" if dance.get("dancing") else "正在检测舞蹈"
             if not dance.get("running"):
@@ -203,18 +264,36 @@ class RoomCard:
 
     def update(self, data, settings):
         self.data = data
+        self.chat_var.set(bool(data.get("record_danmaku")))
         self.settings = settings
         self.name.configure(text=truncate(data.get("streamer") or data["room_id"], 32))
         mode = "仅跳舞" if data.get("dance_mode") else "全程录制"
         policy = "自动" if data.get("auto_record") else "手动"
+        if data.get("schedule") and data.get("auto_record"):
+            policy += "  " + data["schedule"]
         self.meta.configure(text=f"{platform(data)}  ·  {mode}  ·  {policy}")
         checked = data.get("last_checked")
         check = time.strftime("%H:%M:%S", time.localtime(checked)) if checked else "等待首次检查"
         rec = data.get("recording") or {}
+        if rec.get("recording") or data.get("is_recording"):
+            self.pin_button.configure(text="打点  F8" + (f' · {rec["pin_count"]}' if rec.get("pin_count") else ""))
+            if not self.pin_button.winfo_manager():
+                self.pin_button.pack(side="right", padx=4, before=self.name)
+        else:
+            self.pin_button.pack_forget()
         cdn = rec.get("cdn") or data.get("cdn")
         cdn = cdn if cdn and cdn != "auto" else "自动"
         dance = data.get("dance") or {}
         info = [f"线路 {cdn}", f"检查 {check}"]
+        web_note = self.manager.web_chat.sites[self.web_site].status if self.web_site else ""
+        if self.web_site and (data.get("record_danmaku") or web_note):
+            info.pop()  # Keep the full chat status visible alongside the two controls.
+        if data.get("record_danmaku"):
+            state = rec.get("chat_status") or ("连接中" if rec else "随录制开启")
+            number = rec.get("chat_count", 0)
+            info.insert(0, f"弹幕 {state}" + (f" · {number} 条" if number else ""))
+        if web_note and not rec.get("chat_status"):
+            info.insert(0, web_note)
         if dance.get("tail_remaining") is not None:
             info.append("恢复跳舞将继续写入同一文件")
         elif dance.get("running") and dance.get("reason"):
@@ -222,6 +301,8 @@ class RoomCard:
         if rec and data.get("dance_mode") and dance.get("tail_remaining") is None:
             info.append("本段 " + format_duration(rec.get("segment_duration") or 0))
         self.note.configure(text=truncate("     ·     ".join(info), 94))
+        if time.monotonic() - getattr(self, "_pin_time", -100) < 4:
+            self.note.configure(text=self._pin_tip)
         self._paint()
         self._signals()
         alive = bool(data.get("session_alive", data.get("is_recording")))

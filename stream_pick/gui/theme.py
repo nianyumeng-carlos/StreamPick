@@ -53,7 +53,8 @@ def recolor(widget, changes: dict[str, str], skip=None) -> None:
         return
     options = {}
     for key in ("background", "foreground", "highlightbackground", "highlightcolor",
-                "insertbackground", "selectbackground", "activebackground", "activeforeground"):
+                "insertbackground", "selectbackground", "activebackground", "activeforeground",
+                "selectcolor", "disabledforeground"):
         if key in widget.keys():
             old = str(widget.cget(key))
             if old in changes:

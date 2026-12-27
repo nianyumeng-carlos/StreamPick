@@ -237,7 +237,13 @@ class LocalTests(unittest.TestCase):
         for seg in group:
             seg.size = self.file.stat().st_size
             seg.samples = [(.5, 80, 0)]
+            seg.pins = [(.7, "高光")]
+        for part in group:
+            part.file_stamp = Path(part.path).stat()
         session._merge_segment_group(group, FFMPEG)
         self.assertFalse(second.exists())
         self.assertAlmostEqual(self.lib.item(self.file)["samples"][1][0], 2.5, delta=.15)
+        pins = self.lib.item(self.file)["pins"]
+        self.assertEqual(pins[0], [.7, "高光"])
+        self.assertAlmostEqual(pins[1][0], 2.7, delta=.15)
         self.assertAlmostEqual(probe(FFMPEG, self.file)["duration"], 4, delta=.2)

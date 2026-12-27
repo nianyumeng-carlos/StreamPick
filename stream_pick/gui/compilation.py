@@ -14,7 +14,7 @@ from .. import clips, compilation
 from ..library import EXPORT_FOLDER
 from .studio_ui import bar, button, label, short_time
 from .theme import font, ui
-from .widgets import reveal_path, truncate
+from .widgets import chat_switch, reveal_path, truncate
 
 
 class CompilationView(tk.Frame):
@@ -43,6 +43,7 @@ class CompilationView(tk.Frame):
 
         bottom = bar(self, side="bottom", pady=(12, 0))
         self.export_button = button(bottom, "导出 MP4", self._export, "right", "Primary.TButton")
+        self.enqueue = button(bottom, "加入队列", self._enqueue, "right", "Soft.TButton")
         self.reveal = ttk.Button(bottom, text="定位成片", style="Soft.TButton", command=self._reveal)
         self.play = ttk.Button(bottom, text="播放成片", style="Soft.TButton", command=self._play)
         self.summary = label(bottom, size=13, bold=True)
@@ -88,6 +89,8 @@ class CompilationView(tk.Frame):
         aside = tk.Frame(body, bg=ui.CARD_ALT, padx=14, pady=12)
         aside.grid(row=0, column=1, sticky="nsew")
         options = bar(aside, side="bottom")
+        self.burn = tk.BooleanVar(value=False)
+        self.chat = chat_switch(options, self.burn, command=lambda: self._render(self.index))
         mode = bar(options, pady=(10, 0))
         label(mode, "合成内容", ui.TEXT_SOFT, 9, True).pack(side="left", padx=(0, 12))
         self.mode = ttk.Combobox(mode, state="readonly", values=("完整录播", "仅保留已标记舞段"))
@@ -167,6 +170,15 @@ class CompilationView(tk.Frame):
         total = sum(s.duration(marked) for s in self.sources)
         self.summary.configure(text=f"{count} 个视频    ·    {short_time(total)}")
         self.plan = "无损拼接优先" if not marked and compilation.can_copy(self.sources) else "统一格式  ·  H.264"
+        n_chat = sum(bool(s.chat_stamp) for s in self.sources)
+        if n_chat:
+            self.chat.configure(text=f"导出带弹幕  ·  {n_chat}/{count} 条")
+            self.chat.pack(anchor="w", pady=(6, 0))
+        else:
+            self.burn.set(False)
+            self.chat.pack_forget()
+        if self.burn.get():
+            self.plan = "含弹幕  ·  H.264 转码"
         missing = sum(not s.marks for s in self.sources)
         if count < 2:
             tip = "请再添加至少一个视频"
@@ -176,6 +188,7 @@ class CompilationView(tk.Frame):
             tip = ""
         self.method.configure(text=tip or self.plan, fg=ui.YELLOW if tip else ui.MUTED)
         self.export_button.configure(state="disabled" if tip else "normal")
+        self.enqueue.configure(state="disabled" if tip else "normal")
         self.remove.configure(state="normal" if count > 1 else "disabled")
         self.dest.configure(text="保存至  " + (self.folder.name or str(self.folder)))
         self.studio._status(tip or f"按列表顺序拼接，保留原片    /    输出目录  {self.folder}")
@@ -328,23 +341,30 @@ class CompilationView(tk.Frame):
             self.folder = Path(folder)
             self._render(self.index)
 
+    def _enqueue(self):
+        from ..jobs import Plan
+        if not self.studio.busy:
+            self.studio.app.enqueue([Plan.custom(self.sources, self.folder, self.name.get(), self.marked, self.burn.get())])
+
     def _export(self):
         if self.studio.busy:
             return
         sources = self.sources.copy()
         marked, name, folder = self.marked, self.name.get(), self.folder
+        burn = self.burn.get()
         if not name.strip():
             self.studio._status("请填写合集名称", ui.RED)
             return
         self._edited()
         manager = self.studio.manager
         self.mode.configure(state="disabled")
+        self.chat.configure(state="disabled")
         self.entry.configure(state="disabled")
         self.export_button.configure(state="disabled")
 
         def work(report):
             return compilation.export(self.ffmpeg, sources, folder, name, self.studio.cancel, report,
-                                      active_paths=manager.active_paths, marked=marked,
+                                      active_paths=manager.active_paths, marked=marked, burn=burn,
                                       reserve=manager.get_settings().min_free_mb)
 
         def done(path):
@@ -359,6 +379,7 @@ class CompilationView(tk.Frame):
 
     def _unlock(self):
         self.mode.configure(state="readonly")
+        self.chat.configure(state="normal")
         self.entry.configure(state="normal")
         self.export_button.configure(state="normal")
 

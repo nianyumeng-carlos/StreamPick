@@ -187,3 +187,29 @@ class HoverFrame(tk.Frame):
 
     def _on_leave(self, _event: tk.Event) -> None:
         self.configure(highlightbackground=self._border)
+
+
+def chat_switch(parent, variable, *, text="同步录制弹幕", command=None, state="normal"):
+    """Keyboard-accessible toggle with a compact, high-DPI indicator."""
+    from PIL import Image, ImageDraw, ImageTk
+    from .theme import font
+    h = max(18, int(parent.winfo_fpixels(".16i")))
+    w = 2*h
+    icons = []
+    for active in (False, True):
+        im = Image.new("RGBA", (w*4, h*4))
+        brush = ImageDraw.Draw(im)
+        brush.rounded_rectangle((0, 0, w*4-1, h*4-1), h*2, "#126cf3" if active else "#838da4")
+        x = (w-h)*4 if active else 0
+        brush.ellipse((x+9, 9, x+h*4-10, h*4-10), "#ffffff")
+        icons.append(ImageTk.PhotoImage(im.resize((w, h), Image.Resampling.LANCZOS), master=parent))
+    bg = parent.cget("bg")
+    toggle = tk.Checkbutton(parent, text=text, variable=variable, indicatoron=False, compound="left",
+                            image=icons[0], selectimage=icons[1], font=font(9), padx=6, pady=3,
+                            bg=bg, fg=ui.TEXT_SOFT, activebackground=bg, selectcolor=bg,
+                            activeforeground=ui.BLUE, disabledforeground=ui.MUTED, bd=0, relief="flat",
+                            overrelief="flat", offrelief="flat", highlightthickness=1,
+                            highlightbackground=bg, highlightcolor=ui.BLUE, state=state,
+                            cursor="hand2", takefocus=True, command=command)
+    toggle.icons = icons
+    return toggle

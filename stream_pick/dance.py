@@ -19,6 +19,7 @@ from typing import Any, Callable, Mapping, Sequence
 from .config import GlobalSettings, RoomConfig, normalize_proxy
 from .ffmpeg_utils import http_header_args
 from .huya import DEFAULT_UA, HUYA_HOME, StreamCandidate, build_candidates
+from .media import safe_diagnostic
 from .mediapipe_env import prepare_mediapipe_import
 from .models import QualityOption, RoomInfo
 
@@ -1522,7 +1523,7 @@ class DanceWatcher(threading.Thread):
                         break
                     text = line.decode("utf-8", errors="replace").strip()
                     if text:
-                        tail.append(text)
+                        tail.append(safe_diagnostic(text))
             except Exception:  # noqa: BLE001
                 pass
 

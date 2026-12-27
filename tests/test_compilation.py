@@ -1,4 +1,7 @@
 import hashlib
+import json
+import shutil
+from types import SimpleNamespace
 import os
 import subprocess
 import tempfile
@@ -9,6 +12,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from stream_pick import compilation as mix
+from stream_pick.jobs import ExportQueue, Plan
 from stream_pick.library import Library
 from stream_pick.media import HIDDEN, probe
 from tests.test_studio import FFMPEG, MEDIA
@@ -72,6 +76,40 @@ class CompilationTests(unittest.TestCase):
         return tuple(subprocess.check_output([str(FFMPEG), "-v", "error", "-ss", str(t),
                      "-i", str(path), "-frames:v", "1", "-vf", "scale=1:1", "-f", "rawvideo",
                      "-pix_fmt", "rgb24", "pipe:1"], creationflags=HIDDEN))
+
+    def test_queue_snapshot_order_chapters_and_decode(self):
+        sources = self.sources(self.a, self.b)
+        sources.sort(key=lambda s: s.path == self.a)  # red, then blue
+        for s in sources:
+            s.marks = [(.3, 1.4)]
+        manager = SimpleNamespace(library=self.library, active_paths=set, ffmpeg_path=lambda: FFMPEG,
+                                  get_settings=lambda: SimpleNamespace(min_free_mb=0))
+        q = ExportQueue(manager)
+        q.enqueue([Plan.custom(sources, self.out, "精确", True),
+                   Plan.custom(sources, self.out, "完整", False)])
+        sources[0].marks.clear()
+        q = ExportQueue(manager)
+        self.assertTrue(q.paused)
+        q.paused = False
+        for _ in range(2):
+            q.tick()
+            q.thread.join(30)
+        q.tick()
+        for job, expected in zip(q.jobs, (1.1, 2.0)):
+            self.assertEqual(job.state, "done", job.detail)
+            target = Path(job.detail)
+            self.assertGreater(self.pixel(target, .5)[0], 180)
+            self.assertGreater(self.pixel(target, expected+.5)[2], 180)
+            tool = FFMPEG.with_name("ffprobe.exe")
+            data = json.loads(subprocess.check_output([str(tool if tool.is_file() else shutil.which("ffprobe")),
+                              "-v", "error", "-show_chapters", "-of", "json", str(target)],
+                              creationflags=HIDDEN))
+            chapters = data["chapters"]
+            self.assertEqual(len(chapters), 2)
+            self.assertAlmostEqual(float(chapters[1]["start_time"]), expected, delta=.1)
+            self.assertIn("02", chapters[1]["tags"]["title"])
+            subprocess.run([str(FFMPEG), "-v", "error", "-xerror", "-i", str(target), "-f", "null", "-"],
+                           check=True, creationflags=HIDDEN)
 
     def test_fast_concat_reverse_order_collision_and_originals(self):
         sources = self.sources(self.a, self.b)
@@ -146,6 +184,38 @@ class CompilationTests(unittest.TestCase):
             with self.assertRaises(InterruptedError):
                 self.export(sources)
         self.assertEqual(list(self.out.iterdir()), [])
+
+    def test_cancel_after_spawn_and_disk_failure_preserve_inputs(self):
+        sources = self.sources(self.a, self.b)
+
+        def hashes():
+            return [hashlib.sha256(p.read_bytes()).digest() for p in (self.a, self.b)]
+
+        original = hashes()
+        spawn = subprocess.Popen
+        children = []
+
+        def stop_on_export(cmd, **kwargs):
+            proc = spawn(cmd, **kwargs)
+            if "-progress" in cmd:
+                children.append(proc)
+                self.cancel.set()
+            return proc
+
+        with patch.object(subprocess, "Popen", side_effect=stop_on_export):
+            with self.assertRaises(InterruptedError):
+                self.export(sources)
+        self.assertTrue(children)
+        self.assertTrue(all(p.poll() is not None for p in children))
+        self.assertEqual(list(self.out.iterdir()), [])
+        self.assertEqual(hashes(), original)
+
+        self.cancel.clear()
+        with patch.object(mix.clips, "check_space", side_effect=[None, OSError("disk full")]):
+            with self.assertRaisesRegex(OSError, "disk full"):
+                self.export(sources)
+        self.assertEqual(list(self.out.iterdir()), [])
+        self.assertEqual(hashes(), original)
 
     def test_revalidate_before_publish(self):
         s = self.sources(self.a, self.b)

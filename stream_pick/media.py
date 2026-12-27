@@ -12,6 +12,13 @@ from pathlib import Path
 HIDDEN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
+def safe_diagnostic(line: str) -> str:
+    """Suppress entire network diagnostics before truncation or logging."""
+    if re.search(r"://|[?&]\w+=|cookie|authorization|bearer|token|wssecret|signature", line, re.I):
+        return "FFmpeg: [network details hidden]"
+    return line[:400]
+
+
 def available(path: Path) -> int:
     while not path.exists() and path.parent != path:
         path = path.parent

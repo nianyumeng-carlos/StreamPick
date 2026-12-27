@@ -72,6 +72,12 @@ def glyph(parent, name, color):
             brush.rounded_rectangle((4, 15, 60, 57), 10, outline=color, width=6)
             brush.line((18, 3, 31, 16, 45, 3), color, 5)
             brush.line((14, 36, 24, 36, 29, 27, 35, 45, 40, 36, 50, 36), color, 5)
+        elif name == "review":
+            brush.rounded_rectangle((4, 12, 60, 60), 9, outline=color, width=5)
+            brush.line((5, 26, 60, 26), color, 5)
+            for x in (18, 46):
+                brush.line((x, 4, x, 17), color, 6)
+                brush.line((x-4, 42, x+4, 42), color, 7)
         elif name == "studio":
             brush.rounded_rectangle((4, 17, 60, 58), 9, outline=color, width=6)
             brush.polygon((25, 26, 25, 49, 45, 37), color)

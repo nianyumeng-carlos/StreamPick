@@ -5,15 +5,18 @@ import io
 import os
 import queue
 import subprocess
+import tempfile
 import threading
 import tkinter as tk
 from datetime import datetime
 from pathlib import Path
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, messagebox, simpledialog, ttk
 
 from PIL import Image, ImageOps, ImageTk
 
-from .. import clips, compilation
+from .. import clips, compilation, danmaku
+from ..review import Entry, pin_ranges
+from ..timeline import Timeline
 from ..library import EXPORT_FOLDER
 from ..media import HIDDEN, available, clock_text, parse_clock, probe
 from ..naming import human_size
@@ -66,6 +69,9 @@ class Studio(tk.Frame):
         self.item = None
         self.collection = None
         self.rows = []
+        self.entries = []
+        self._render_timer = None
+        self._matches = []
         self.ranges = []
         self.cursor = 0.
         self.history = tk.Frame(self, bg=ui.CARD, padx=26, pady=18)
@@ -87,6 +93,8 @@ class Studio(tk.Frame):
         if event.widget is self:
             self.cancel.set()
             self.after_cancel(self.timer)
+            if self._render_timer:
+                self.after_cancel(self._render_timer)
 
     def apply_theme(self):
         if self.collection:
@@ -113,7 +121,7 @@ class Studio(tk.Frame):
         self.query = tk.StringVar()
         ttk.Entry(tools, width=26, textvariable=self.query).pack(side="left")
         self.filter = tk.StringVar(value="全部录制")
-        ttk.Combobox(tools, values=("全部录制", "已有标记", "收藏", "已反馈", "仅今天"),
+        ttk.Combobox(tools, values=("全部录制", "已有标记", "有打点", "有弹幕", "收藏", "已反馈", "仅今天"),
                      width=10, state="readonly", textvariable=self.filter).pack(side="left", padx=8)
         self.query.trace_add("write", self._filter)
         self.filter.trace_add("write", self._filter)
@@ -167,6 +175,12 @@ class Studio(tk.Frame):
         title = bar(tracks, pady=(0, 3))
         label(title, "舞蹈时间轴", DARK.TEXT, 10, True).pack(side="left")
         label(title, "动作分数", MINT, 9).pack(side="left", padx=18)
+        tool(title, "＋ 打点  F8", self.pin)
+        self.pin_menu = ttk.Combobox(title, style="Cut.TCombobox", state="readonly", width=19)
+        self.pin_menu.pack(side="left", padx=(2, 6))
+        self.pin_menu.bind("<<ComboboxSelected>>", lambda _: self._seek_pin())
+        self.pin_options = tool(title, "打点选项 ▾", self._pin_options)
+        self.scale_button = tool(title, "滚轮缩放", lambda: self._zoom(0 if self.view.span < self.duration else 2))
         self.total = label(title, color=DARK.MUTED, size=9)
         self.total.pack(side="right")
         self.timeline = tk.Canvas(tracks, bg=INK, height=106, highlightthickness=0, cursor="crosshair")
@@ -174,6 +188,11 @@ class Studio(tk.Frame):
         self.timeline.bind("<Configure>", lambda _: self._draw())
         self.timeline.bind("<Button-1>", self._scrub)
         self.timeline.bind("<B1-Motion>", self._scrub)
+        self.timeline.bind("<MouseWheel>", lambda e: self._zoom(2 if e.delta > 0 else .5))
+        self.timeline.bind("<Button-3>", lambda _: self._zoom(0))
+        self.timeline.bind("<Key-i>", lambda _: self.start.set(clock_text(self.cursor)))
+        self.timeline.bind("<Key-o>", lambda _: self.end.set(clock_text(self.cursor)))
+        self.timeline.bind("<Control-z>", lambda _: self._undo())
         self.timeline.bind("<Left>", lambda _: self._seek(self.cursor - .1))
         self.timeline.bind("<Right>", lambda _: self._seek(self.cursor + .1))
         tools = bar(tracks)
@@ -233,6 +252,18 @@ class Studio(tk.Frame):
         label(source, "原片预览   /  ", DARK.MUTED, 9).pack(side="left")
         self.runtime = label(source, color=MINT, size=9, bold=True)
         self.runtime.pack(side="right")
+        self.chat_button = tk.Menubutton(source, text="弹幕 ▾", font=font(9, "bold"), fg=MINT, bg=PANEL,
+                                         activeforeground=MINT, activebackground="#313139", cursor="hand2",
+                                         relief="flat", bd=0, padx=7, pady=3)
+        menu = tk.Menu(self.chat_button, tearoff=False, font=font(10))
+        self.chat_button.configure(menu=menu)
+        menu.add_command(label="播放 · 带弹幕", command=lambda: self._play_chat(True))
+        menu.add_command(label="播放 · 无弹幕", command=lambda: self._play_chat(False))
+        menu.add_separator()
+        menu.add_command(label="导出带弹幕 MP4 · 整条原片", command=lambda: self._export(False, burn=True, whole=True))
+        menu.add_command(label="导出带弹幕 MP4 · 已选舞段", command=lambda: self._export(False, burn=True))
+        menu.add_separator()
+        menu.add_command(label="定位弹幕文件", command=lambda: reveal_path(self.path.with_suffix(".ass")))
         self.title = label(source, color=DARK.TEXT_SOFT, size=9, width=1)
         self.title.pack(fill="x", expand=True)
         play = bar(center, side="bottom", pady=(10, 0))
@@ -437,41 +468,58 @@ class Studio(tk.Frame):
             active = self.manager.active_paths()
             if scan:
                 self.library.scan(root, active, self.cancel)
-            return ([r for r in self.library.rows() if Path(r["path"]) not in active
-                     and Path(r["path"]).is_file()], available(root))
+            rows = [r for r in self.library.rows() if Path(r["path"]) not in active
+                    and Path(r["path"]).is_file()]
+            for row in rows:
+                row["chat"] = bool(danmaku.track_stamp(row["path"]))
+            return rows, [Entry.from_row(r) for r in rows], available(root)
         def show(result):
-            self.rows, self.free = result
+            self.rows, self.entries, self.free = result
             self.tree.selection_remove(*self.tree.selection())
-            self._filter()
-            self.tree.selection_set([i for i in self.tree.get_children()
-                                     if self.rows[int(i)]["path"] in selected_paths])
+            self._filter(preserve=selected_paths)
             self._status("选一条制作同日合集，或按 Ctrl / Shift 多选视频。双击单条进入智能切片。")
         self._run("正在读取本地视频记录…", work, show)
 
-    def _filter(self, *_):
+    def _filter(self, *_, preserve=None):
+        if self._render_timer:
+            self.after_cancel(self._render_timer)
+            self._render_timer = None
         term = self.query.get().casefold().strip()
-        selected = self.tree.selection()
+        category, today = self.filter.get(), datetime.now().date()
+        self._matches = [i for i, e in enumerate(self.entries) if e.matches(term, category, today)]
+        self._restore = ({int(i) for i in self.tree.selection()} if preserve is None else
+                         {i for i in self._matches if self.rows[i]["path"] in preserve})
         self.tree.delete(*self.tree.get_children())
-        size = count = 0
-        for idx, row in enumerate(self.rows):
-            room, name, date = compilation.recording_info(row)
-            text = f'{name}  {Path(row["path"]).name}'.strip()
-            filters = {"已有标记": row["marked"], "收藏": row["favorite"], "已反馈": row["feedback"],
-                       "仅今天": date.date() == datetime.now().date()}
-            if not filters.get(self.filter.get(), True) or term not in f'{text} {room} {date:%Y-%m-%d}'.casefold():
-                continue
-            self.tree.insert("", "end", iid=str(idx), values=(
-                "★" if row["favorite"] else "", text, date.strftime("%Y-%m-%d %H:%M"),
-                human_size(row["size"]), "已标记" if row["marked"] else "待分析", row["feedback"]))
-            size += row["size"]
-            count += 1
-        self.tree.selection_set([i for i in selected if self.tree.exists(i)])
-        self._select_feedback()
+        count = len(self._matches)
+        size = sum(self.rows[i]["size"] for i in self._matches)
         if count:
             self.empty.place_forget()
         else:
             self.empty.place(relx=.5, rely=.5, anchor="center")
         self.stats.configure(text=f"{count} 条录制    /    共 {human_size(size)}    /    录制盘可用 {human_size(getattr(self, 'free', 0))}")
+        self._render_batch(0)
+        self._select_feedback()
+
+    def _render_batch(self, start):
+        # A new filter cancels outstanding batches. Never block typing on a long Tk insert loop.
+        self._render_timer = None
+        batch = self._matches[start:start+150]
+        for idx in batch:
+            entry = self.entries[idx]
+            row, text, date = entry.row, entry.title, entry.start
+            if row.get("chat"):
+                text = "〔弹幕〕 " + text
+            if row.get("pinned"):
+                text = "◆  " + text
+            self.tree.insert("", "end", iid=str(idx), values=(
+                "★" if row["favorite"] else "", text, date.strftime("%Y-%m-%d %H:%M"),
+                human_size(row["size"]), "已标记" if row["marked"] else "待分析", row["feedback"]))
+        selected = [str(i) for i in batch if i in self._restore]
+        if selected:
+            self.tree.selection_add(selected)
+        end = start + len(batch)
+        if end < len(self._matches):
+            self._render_timer = self.after(12, self._render_batch, end)
 
     def _selected(self, action):
         if self.busy:
@@ -560,13 +608,14 @@ class Studio(tk.Frame):
 
         self._run("正在准备合集…", work, show)
 
-    def close_collection(self):
+    def close_collection(self, refresh=True):
         if self.busy or not self.collection:
             return
         self.collection.destroy()
         self.collection = None
         self.history.pack(fill="both", expand=True)
-        self.refresh()
+        if refresh:
+            self.refresh()
 
     def _open(self, path):
         if self.busy:
@@ -589,7 +638,13 @@ class Studio(tk.Frame):
         self.media, self.item = result
         self.path = Path(self.item["path"])
         self.duration = self.media["duration"]
+        self.view = Timeline(self.duration)
+        self.scale_button.configure(text="滚轮缩放")
         self.title.configure(text=truncate(self.path.name, 48))
+        if danmaku.track_stamp(self.path):
+            self.chat_button.pack(side="right", padx=6, before=self.title)
+        else:
+            self.chat_button.pack_forget()
         self.history.pack_forget()
         if self.collection:
             self.collection.pack_forget()
@@ -611,10 +666,11 @@ class Studio(tk.Frame):
         self.bins = None
         for var, default in zip(self.params, (3, 4, 8, 4)):
             var.set(str(default))
+        self._show_pins()
         self._render(self.item["edits"] if self.item["edits"] is not None else self._suggest())
         self._change_view()
         self._seek(self.ranges[0][0] if self.ranges else 0)
-        self._status("拖动时间轴查看画面，方向键微调 0.1 秒。导出保存在原片旁的「拾流切片」目录。")
+        self._status("时间轴上滚轮缩放，右键全览。方向键微调 0.1 秒，I / O 设起止点，F8 打点。")
 
     def _back(self):
         if self.busy:
@@ -697,6 +753,78 @@ class Studio(tk.Frame):
             self.blank.place(relx=.5, rely=.5, anchor="center")
         self._draw()
 
+    def _show_pins(self, index=0):
+        pins = self.item.get("pins", [])
+        self.pin_menu.configure(values=[f"{short_time(t)}   {name or f'高光 {i+1:02d}'}"
+                                       for i, (t, name) in enumerate(pins)])
+        self.pin_options.configure(state="normal" if pins else "disabled")
+        if pins:
+            self.pin_menu.current(min(index, len(pins)-1))
+        else:
+            self.pin_menu.set("暂无打点")
+
+    def _seek_pin(self):
+        i = self.pin_menu.current()
+        if i >= 0:
+            self._seek(self.item["pins"][i][0])
+
+    def pin(self):
+        if self.busy or not self.item:
+            return
+        pins = list(self.item.get("pins", []))
+        t = round(self.cursor, 3)
+        if any(abs(pin[0] - t) < .25 for pin in pins):
+            self._status("这个位置已有打点。")
+            return
+        pins.append([t, ""])
+        pins.sort(key=lambda p: p[0])
+        self._store_pins(pins, pins.index([t, ""]))
+
+    def _store_pins(self, pins, index):
+        try:
+            self.library.change(self.item, pins=pins)
+            self._show_pins(index)
+            self._draw()
+            self._status("打点已保存。可用「打点选项」从高光位置生成舞段。", ui.GREEN)
+        except (ValueError, OSError) as exc:
+            self._status(str(exc), ui.RED)
+
+    def _pin_options(self):
+        if self.busy or not self.item or self.pin_menu.current() < 0:
+            return
+        if hasattr(self, "pin_popup"):
+            self.pin_popup.destroy()
+        self.pin_popup = popup = tk.Menu(self, tearoff=False, bg=PANEL, fg=DARK.TEXT, font=font(10))
+        popup.add_command(label="跳转到此处", command=self._seek_pin)
+        popup.add_command(label="重命名打点", command=lambda: self._modify_pin(False))
+        popup.add_command(label="删除此打点", command=lambda: self._modify_pin(True))
+        popup.add_separator()
+        for seconds in (5, 15, 30, 60):
+            popup.add_command(label=f"全部打点前后各取 {seconds} 秒，追加到舞段",
+                              command=lambda n=seconds: self._pins_to_ranges(n))
+        popup.tk_popup(self.pin_options.winfo_rootx(),
+                       self.pin_options.winfo_rooty()+self.pin_options.winfo_height())
+
+    def _modify_pin(self, delete):
+        pins = list(self.item["pins"])
+        i = self.pin_menu.current()
+        if delete:
+            pins.pop(i)
+        else:
+            name = simpledialog.askstring("重命名打点", "名称（最多 40 字）", initialvalue=pins[i][1],
+                                          parent=self)
+            if name is None:
+                return
+            pins[i] = [pins[i][0], name.strip()[:40]]
+        self._store_pins(pins, i)
+
+    def _pins_to_ranges(self, seconds):
+        if not self.busy:
+            try:
+                self._save(pin_ranges(self.item["pins"], self.duration, seconds, seconds, self.ranges))
+            except (ValueError, OSError) as exc:
+                self._status(str(exc), ui.RED)
+
     def _remember(self):
         self.undo.append(list(self.ranges))
         self.undo = self.undo[-30:]
@@ -762,9 +890,27 @@ class Studio(tk.Frame):
         self.strip_cursor = None
         self._draw()
 
+    def _zoom(self, factor):
+        if self.item:
+            self.view.zoom(factor, self.cursor)
+            zoom = self.duration / self.view.span
+            self.scale_button.configure(text=f"{zoom:g}× 还原" if zoom.is_integer() and zoom > 1
+                                        else f"{zoom:.1f}× 还原" if zoom > 1 else "滚轮缩放")
+            self._draw()
+        return "break"
+
     def _scrub(self, event):
         self.timeline.focus_set()
-        t = (event.x-10) / max(1, self.timeline.winfo_width()-20) * self.duration
+        width = max(1, self.timeline.winfo_width()-20)
+        t = self.view.at((event.x-10) / width)
+        if event.type == tk.EventType.ButtonPress and event.y <= 26:
+            pins = self.item.get("pins", [])
+            if pins:
+                i = min(range(len(pins)), key=lambda j: abs(pins[j][0]-t))
+                if abs(pins[i][0]-t) <= 7*self.view.span/width:
+                    self.pin_menu.current(i)
+                    self._seek_pin()
+                    return
         if event.type == tk.EventType.ButtonPress and 26 <= event.y <= 62:
             for i, (a, b) in enumerate(self.ranges):
                 if a <= t < b and self.listing.selection() != (str(i),):
@@ -776,6 +922,7 @@ class Studio(tk.Frame):
 
     def _seek(self, t):
         self.cursor = min(max(0, t), self.duration)
+        self.view.follow(self.cursor)
         self.position.configure(text=short_time(self.cursor))
         self._draw()
         self.preview_key = (self.path, round(min(self.cursor, max(0., self.duration - .15)), 2))
@@ -799,26 +946,28 @@ class Studio(tk.Frame):
             return
         c = self.timeline
         width = max(1, c.winfo_width()-20)
-        scale = width / self.duration
+        scale = width / self.view.span
+        origin = self.view.start
         chosen = set(self.listing.selection())
         self.chosen.configure(text=f"已选 {len(chosen)} / {len(self.ranges)}")
         secs = sum(self.ranges[int(i)][1]-self.ranges[int(i)][0] for i in chosen)
         self.total.configure(text=f"选中 {short_time(secs)}    ·    共 {len(self.ranges)} 段")
         count = max(1, width // 5)
-        if self.bins is None or len(self.bins) != count:
-            self.bins = [0]*count
-            for t, score, loop in self.item["samples"] or []:
-                if not loop:
-                    i = min(count-1, int(t*count/self.duration))
-                    self.bins[i] = max(score, self.bins[i])
+        key = count, origin, self.view.span
+        if self.bins is None or self.bin_key != key:
+            self.bins = self.view.scores(self.item["samples"], count)
+            self.bin_key = key
         c.delete("all")
         for i in range(7):
             x = 10 + width*i/6
             c.create_line(x, 22, x, 101, fill="#26272d")
-            c.create_text(x, 12, text=short_time(self.duration*i/6)[:-2], fill=DARK.MUTED, font=mono(8),
+            stamp = short_time(self.view.at(i/6))
+            c.create_text(x, 12, text=stamp if self.view.span < 12 else stamp[:-2], fill=DARK.MUTED, font=mono(8),
                           anchor="w" if i == 0 else "e" if i == 6 else "center")
         for i, (a, b) in enumerate(self.ranges):
-            x1, x2 = 10+a*scale, 10+b*scale
+            if b <= origin or a >= origin+self.view.span:
+                continue
+            x1, x2 = 10+max(0., a-origin)*scale, 10+min(b-origin, self.view.span)*scale
             active = str(i) in chosen
             c.create_rectangle(x1, 27, max(x2-1, x1+1), 60, fill=LILAC if active else "#494467", outline="")
             if x2-x1 > 38:
@@ -830,7 +979,13 @@ class Studio(tk.Frame):
             x = 12 + i*width/count
             height = max(1, min(17, score*.17))
             c.create_line(x, 82-height, x, 82+height, fill=MINT if score else "#30504e", width=3)
-        x = 10+self.cursor*scale
+        for t, _ in self.item.get("pins", []):
+            if not origin <= t <= origin+self.view.span:
+                continue
+            x = 10 + (t-origin)*scale
+            c.create_line(x, 24, x, 101, fill="#ffcf72", dash=(3, 3))
+            c.create_polygon(x-5, 24, x, 19, x+5, 24, x, 29, fill="#ffcf72", outline=INK)
+        x = 10+(self.cursor-origin)*scale
         c.create_line(x, 24, x, 101, fill="#ffad67", width=2)
         c.create_polygon(x-6, 21, x+6, 21, x, 28, fill="#ffad67")
 
@@ -845,26 +1000,54 @@ class Studio(tk.Frame):
             self._status("未找到 ffplay.exe，可拖动时间轴查看画面，或使用「播放原片」。")
             return
         try:
-            subprocess.Popen([str(player), "-v", "error", "-autoexit", "-x", "880", "-ss", str(a),
+            subprocess.Popen([str(player), "-v", "error", "-autoexit", "-x", "880", *clips.seek_input(a),
                               "-t", str(b-a), str(self.path)], creationflags=HIDDEN)
         except OSError as exc:
             self._status(str(exc), ui.RED)
 
-    def _export(self, all_clips):
+    def _play_chat(self, enabled):
+        player = Path(self.ffmpeg).resolve().with_name("ffplay.exe")
+        if not player.is_file():
+            self._status("未找到 ffplay.exe，可选择导出带弹幕 MP4。", ui.RED)
+            return
+        temp = tempfile.TemporaryDirectory(prefix="streampick-chat-")
+        try:
+            cmd = [str(player), "-v", "error", "-autoexit", "-x", "880"]
+            if enabled:
+                danmaku.stage(self.path, temp.name, danmaku.track_stamp(self.path))
+                cmd.extend(["-vf", "setpts=PTS-STARTPTS,ass=chat.ass"])
+            proc = subprocess.Popen(cmd + [str(self.path.resolve())], cwd=temp.name,
+                                    creationflags=HIDDEN)
+        except (OSError, ValueError) as exc:
+            temp.cleanup()
+            self._status(str(exc), ui.RED)
+            return
+
+        def finish():
+            proc.wait()
+            temp.cleanup()
+        threading.Thread(target=finish, name="danmaku-player", daemon=True).start()
+
+    def _export(self, all_clips, *, burn=False, whole=False):
         if self.busy:
             return
         selected = list(self.ranges) if all_clips else [self.ranges[int(i)] for i in self.listing.selection()]
+        if whole:
+            selected = [(0., self.duration)]
         if not selected:
             self._status("请先选择或添加舞蹈片段。")
             return
-        mode = self.mode.current()
+        mode = 0 if burn else self.mode.current()
         def work(report):
             item = self.library.item(self.path)
             if item["stamp"] != self.item["stamp"] or item["size"] != self.item["size"]:
                 raise ValueError("原视频发生了变化，请重新打开")
             return clips.export(self.ffmpeg, self.path, selected, self.cancel, report,
-                                precise=mode != 1, combine=mode == 2,
+                                precise=mode != 1, combine=mode == 2, burn=burn,
                                 reserve=self.manager.get_settings().min_free_mb)
         def done(files):
-            self._status(f"已导出 {len(files)} 个视频 · {files[0].parent}", ui.GREEN)
+            if burn and len(files) == 1:
+                self._status(f"含弹幕视频已导出 · {files[0]}", ui.GREEN)
+            else:
+                self._status(f"已导出 {len(files)} 个视频 · {files[0].parent}", ui.GREEN)
         self._run("正在准备导出…", work, done)

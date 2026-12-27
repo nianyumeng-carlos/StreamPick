@@ -15,7 +15,7 @@ from tkinter import messagebox, ttk
 from typing import Any
 
 from .. import APP_DISPLAY_NAME, __version__
-from ..app_paths import default_log_dir, prepare_default_config, resource_path
+from ..app_paths import get_app_dir, default_log_dir, prepare_default_config, resource_path
 from ..logging_setup import setup_logging
 from ..manager import RecorderManager
 from ..naming import human_size
@@ -25,6 +25,9 @@ from .dialogs import AddRoomDialog, EditRoomDialog
 from .logs_page import LogsPage
 from .rooms_page import RoomsPage
 from .settings_page import SettingsPage
+from ..jobs import ExportQueue
+from .jobs_page import JobsPage
+from .review import ReviewPage
 from .studio import Studio
 from .theme import (DARK, apply_dark_titlebar, enable_dpi_awareness, font, recolor,
                     set_app_user_model_id, setup_theme, ui)
@@ -81,7 +84,7 @@ def _show_yes_no(title: str, message: str) -> bool:
     return messagebox.askyesno(title, message)
 
 
-def _acquire_single_instance() -> tuple[bool, Any]:
+def _acquire_single_instance(preview=False) -> tuple[bool, Any]:
     if sys.platform != "win32":
         return True, None
     try:
@@ -90,7 +93,7 @@ def _acquire_single_instance() -> tuple[bool, Any]:
         kernel32.CreateMutexW.restype = ctypes.c_void_p
         kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
         kernel32.CloseHandle.restype = ctypes.c_int
-        handle = kernel32.CreateMutexW(None, 0, MUTEX_NAME)
+        handle = kernel32.CreateMutexW(None, 0, MUTEX_NAME + (".Preview" if preview else ""))
         last_error = ctypes.get_last_error()
         if not handle:
             return True, None
@@ -148,7 +151,8 @@ def _make_tray_image() -> Any:
 
 
 class StreamPickApp:
-    def __init__(self, root: tk.Tk, config_path: Path, minimized: bool = False) -> None:
+    def __init__(self, root: tk.Tk, config_path: Path, minimized: bool = False, *, preview=False) -> None:
+        self.preview = preview
         self.root = root
         self.config_path = Path(config_path)
         self.minimized = bool(minimized)
@@ -162,6 +166,7 @@ class StreamPickApp:
         self._force_snapshot = False
         self._tick_after: str | None = None
         self._last_tick_error = 0.0
+        self._refresh_review_at = 0.
         self._last_snapshot: dict[str, Any] | None = None
         self._current_page: str | None = None
         self._ffmpeg_ready: bool | None = None
@@ -190,12 +195,14 @@ class StreamPickApp:
             self._minimize_to_tray = bool(settings.minimize_to_tray)
             self._notify_enabled = bool(settings.notify)
             try:
-                migrate_legacy_launch_entry(bool(settings.launch_at_startup))
+                if not self.preview:
+                    migrate_legacy_launch_entry(bool(settings.launch_at_startup))
             except Exception:  # noqa: BLE001
                 log.exception("迁移旧版开机启动项时出错")
 
             self._build_ui()
-            self._create_tray()
+            if not self.preview:
+                self._create_tray()
             self.root.protocol("WM_DELETE_WINDOW", self._on_close_requested)
             self._bind_shortcuts()
             self._tick()
@@ -215,7 +222,7 @@ class StreamPickApp:
     # ---------------------------------------------------------------- window
     def _configure_window(self) -> None:
         root = self.root
-        root.title(WINDOW_TITLE)
+        root.title(WINDOW_TITLE + (f"  ·  {__version__} 独立预览" if self.preview else ""))
         root.configure(bg=ui.BG)
         scale = max(1., root.winfo_fpixels("1i") / 144)
         width, height = round(1180 * scale), round(760 * scale)
@@ -249,6 +256,18 @@ class StreamPickApp:
         self.root.bind_all("<Control-Key-1>", lambda _e: self.select_page("rooms"))
         self.root.bind_all("<Control-Key-2>", lambda _e: self.select_page("settings"))
         self.root.bind_all("<Control-Key-3>", lambda _e: self.select_page("logs"))
+
+        self.root.bind_all("<Control-Key-6>", lambda _e: self.select_page("review"))
+        self.root.bind_all("<Control-Key-7>", lambda _e: self.select_page("jobs"))
+        self.root.bind_all("<F8>", self._pin)
+
+    def _pin(self, event=None):
+        if self.root.grab_current() is not None:
+            return
+        if self._current_page == "rooms" and self.rooms_page.detail:
+            self.rooms_page.detail.pin()
+        elif self._current_page == "studio" and self.studio.item:
+            self.studio.pin()
 
     def _finalize_startup(self) -> None:
         if self.minimized and self.tray is not None:
@@ -375,7 +394,7 @@ class StreamPickApp:
         self.shell = tk.Frame(self.root, bg=ui.BG)
         self.shell.pack(fill="both", expand=True)
 
-        self.rail_width = max(RAIL_WIDTH, int(self.root.winfo_fpixels("1i") * 2.42))
+        self.rail_width = max(RAIL_WIDTH, int(self.root.winfo_fpixels("1i") * 2.16))
         self.header = tk.Frame(self.shell, bg=ui.CARD)
         self.header.pack(fill="x")
         self.header_rule = tk.Frame(self.shell, height=1)
@@ -396,7 +415,12 @@ class StreamPickApp:
         self.settings_page = SettingsPage(self.page_container, self)
         self.logs_page = LogsPage(self.page_container, self)
         self.studio = Studio(self.page_container, self)
+        self.exports = ExportQueue(self.manager)
+        self.jobs_page = JobsPage(self.page_container, self)
+        self.review = ReviewPage(self.page_container, self)
         self.pages = {
+            "jobs": self.jobs_page,
+            "review": self.review,
             "studio": self.studio,
             "rooms": self.rooms_page,
             "settings": self.settings_page,
@@ -406,7 +430,7 @@ class StreamPickApp:
             page.grid(row=0, column=0, sticky="nsew")
 
         self._current_page = None
-        self.select_page("rooms")
+        self.select_page("review" if self.preview else "rooms")
 
     def _toggle_theme(self) -> None:
         try:
@@ -419,6 +443,8 @@ class StreamPickApp:
         recolor(self.main_area, changes, skip=self.studio.editor)
         self.studio.apply_theme()
         self.rooms_page.apply_theme()
+        self.review.apply_theme()
+        self.jobs_page.apply_theme()
         self._update_nav_styles()
 
     def _update_nav_styles(self) -> None:
@@ -428,15 +454,16 @@ class StreamPickApp:
         active = "cut" if editing else self._current_page
         palette = DARK if editing else ui
         bg = "#191a1e" if editing else palette.CARD
-        rail = palette.SURFACE if active == "rooms" else bg
+        on_rail = active in ("review", "rooms")
+        rail = palette.SURFACE if on_rail else bg
         for child in self.header.winfo_children():
             child.destroy()
         self.header.configure(bg=bg)
         self.header_rule.configure(bg="#0e0f11" if editing else palette.BORDER)
 
-        dense = self.root.winfo_fpixels("1i") > 120
+        dense = self.root.winfo_fpixels("1i") > 110 or 1 < self.root.winfo_width() < 1150
         brand_width = max(198, int(self.root.winfo_fpixels("1i")*1.78))
-        brand = tk.Frame(self.header, width=self.rail_width if active == "rooms" else brand_width,
+        brand = tk.Frame(self.header, width=self.rail_width if on_rail else brand_width,
                          height=54 if editing else 68, bg=rail)
         brand.pack(side="left", fill="y")
         brand.pack_propagate(False)
@@ -448,12 +475,15 @@ class StreamPickApp:
             tk.Label(brand, image=self._brand_icon, bd=0, bg=rail).pack(side="left", padx=(22, 9))
         tk.Label(brand, text="拾流", fg=palette.TEXT, font=font(13 if editing else 15, "bold"),
                  bg=rail).pack(side="left")
-        tk.Label(brand, text="StreamPick", fg=palette.MUTED, font=font(9), bg=rail).pack(side="left", padx=5)
+        if not editing or not dense:
+            tk.Label(brand, text="2.0 预览" if self.preview else "StreamPick", fg=palette.MUTED,
+                     font=font(9), bg=rail).pack(side="left", padx=5)
 
         nav = tk.Frame(self.header, bg=bg if editing else ui.CARD_ALT)
-        nav.pack(side="left", padx=(12 if dense else 27) if active == "rooms" else 0, pady=10)
+        nav.pack(side="left", padx=(8 if dense else 18) if on_rail else 0, pady=10)
         for key, title, action in (
             ("rooms", "直播间", lambda: self.select_page("rooms")),
+            ("review", "每日回顾", lambda: self.select_page("review")),
             ("studio", "录播库", self.open_history),
             ("cut", "智能切片", self.open_editor),
         ):
@@ -463,13 +493,18 @@ class StreamPickApp:
                 tk.Button(area, text=title, command=action, image=glyph(area, key, palette.TEXT),
                           compound="left", bg="#323037" if key == active else bg,
                           fg=palette.TEXT, activebackground="#393745", activeforeground=palette.TEXT,
-                          padx=14, pady=4, relief="flat", bd=0, font=font(10), cursor="hand2").pack(pady=(0, 2))
+                          padx=7 if dense else 14, pady=4, relief="flat", bd=0, font=font(10), cursor="hand2").pack(pady=(0, 2))
             else:
                 ttk.Button(nav, text=title, style="Active.TButton" if key == active else "Tab.TButton",
                            cursor="hand2", command=action).pack(side="left", padx=3, pady=3)
 
         tools = tk.Frame(self.header, bg=bg)
-        tools.pack(side="right", padx=14 if dense else 22)
+        tools.pack(side="right", padx=8 if dense else 18)
+        self.job_link = tk.Button(tools, text=self._job_title(), command=lambda: self.select_page("jobs"),
+                                  relief="flat", bd=0, cursor="hand2", bg=bg, activebackground=palette.CARD_ALT,
+                                  activeforeground=palette.TEXT, fg=palette.BLUE if active == "jobs" else palette.TEXT_SOFT,
+                                  font=font(9, "bold" if active == "jobs" else "normal"), padx=6, pady=6)
+        self.job_link.pack(side="left")
         if editing:
             tk.Label(tools, text="本地剪辑", bg=bg, fg=palette.MUTED, font=font(9)).pack(side="left", padx=10)
             ttk.Button(tools, text="打开视频", style="Tool.TButton", command=self.studio._import).pack(side="left")
@@ -482,11 +517,29 @@ class StreamPickApp:
                 tk.Button(tools, text=title, command=fn, relief="flat", bd=0, cursor="hand2",
                           bg=bg, activebackground=palette.CARD_ALT, activeforeground=palette.TEXT,
                           fg=palette.BLUE if active == key else palette.TEXT_SOFT,
-                          font=font(9, "bold" if active == key else "normal"), padx=6 if dense else 9, pady=6).pack(side="left")
+                          font=font(9, "bold" if active == key else "normal"), padx=4 if dense else 9, pady=6).pack(side="left")
             if active == "rooms":
                 ttk.Button(tools, text="＋ 添加" if dense else "＋  添加直播间", style="Primary.TButton", cursor="hand2",
-                           command=self.open_add_dialog).pack(side="left", padx=(14, 0))
+                           command=self.open_add_dialog).pack(side="left", padx=(4 if dense else 14, 0))
         apply_dark_titlebar(self.root, self.dark or editing)
+
+    def _job_title(self):
+        count = self.exports.pending
+        return ("任务 •" if self.root.winfo_fpixels("1i") > 120 else f"任务 {count}") if count else "任务"
+
+    def enqueue(self, plans):
+        try:
+            added = self.exports.enqueue(plans)
+        except Exception as exc:
+            messagebox.showerror("无法加入队列", str(exc), parent=self.root)
+            return
+        self.select_page("jobs")
+        if not added:
+            self.jobs_page.info.configure(text="相同的任务已经在队列中。")
+        elif self.exports.jobs:
+            key = str(self.exports.jobs[-1].id)
+            self.jobs_page.table.selection_set(key)
+            self.jobs_page.table.see(key)
 
     def open_history(self) -> None:
         if self.studio.item:
@@ -500,6 +553,8 @@ class StreamPickApp:
         if studio.busy:
             self.select_page("studio")
             return
+        if path is None and self._current_page == "review" and self.review.album:
+            path = Path(self.review.album.entries[self.review.index].row["path"])
         if path is None and studio.item:
             self.select_page("studio")
             return
@@ -634,6 +689,18 @@ class StreamPickApp:
             if self._quitting:
                 return
             self._drain_events()
+            if self._refresh_review_at and time.monotonic() >= self._refresh_review_at and not self.review.loading:
+                self._refresh_review_at = 0.
+                if self.review.visible:
+                    self.review.refresh()
+            try:
+                self.exports.tick()
+            except Exception as exc:
+                self.exports.paused = True
+                self.exports.error = f"队列保存失败，请检查磁盘空间。{exc}"
+            self.jobs_page.refresh()
+            if self.job_link["text"] != self._job_title():
+                self.job_link.configure(text=self._job_title())
             snapshot = self.manager.snapshot()
             self._apply_snapshot(snapshot)
         except Exception:  # noqa: BLE001
@@ -665,6 +732,7 @@ class StreamPickApp:
                 title = str(payload.get("title") or "未命名直播")
                 self._notify("开始录制", f"{name} 开始录制\n{truncate(title, 56)}")
             elif kind == "recording_stopped":
+                self._refresh_review_at = time.monotonic() + 1.5
                 reason = str(payload.get("reason") or "录制结束")
                 if reason == "退出程序":
                     continue
@@ -793,6 +861,9 @@ class StreamPickApp:
                 confirmed = _show_yes_no(f"退出{APP_DISPLAY_NAME}", message)
             if not confirmed:
                 return
+        if self.exports.current and not messagebox.askyesno(
+                "正在导出合集", "退出将取消当前导出。等待中的任务会保留，下次可继续。确定退出吗？", parent=self.root):
+            return
         if self.studio.busy:
             if not messagebox.askyesno("正在处理视频", "退出将取消当前任务，确定退出吗？", parent=self.root):
                 return
@@ -823,6 +894,11 @@ class StreamPickApp:
                 pass
             self._tick_after = None
         self._stop_tray()
+        if hasattr(self, "exports"):
+            try:
+                self.exports.shutdown()
+            except Exception:
+                log.exception("保存导出队列时出错")
         if self.manager is not None:
             try:
                 self.manager.shutdown()
@@ -843,32 +919,44 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--minimized", action="store_true", help="启动后最小化到系统托盘"
     )
+    parser.add_argument("--preview", action="store_true", help="独立配置、不开机自启的本地预览")
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
-    args, _unknown = parser.parse_known_args(argv)
+    # PyInstaller's windowed bootloader has no standard output.
+    options = sys.argv[1:] if argv is None else argv
+    if sys.stdout is None and any(arg in ("-h", "--help") for arg in options):
+        _show_info(parser.format_help())
+        return 0
+    args, _unknown = parser.parse_known_args(options)
     if sys.platform == "win32":
         enable_dpi_awareness()
         set_app_user_model_id("StreamPick.GUI")
 
     global _SINGLE_INSTANCE_HANDLE
-    allowed, handle = _acquire_single_instance()
+    preview = args.preview or Path(sys.executable).stem.casefold() == "streampick-preview"
+    allowed, handle = _acquire_single_instance(preview)
     if not allowed:
-        _focus_existing_window()
+        if not preview:
+            _focus_existing_window()
         _show_info(f"{APP_DISPLAY_NAME}已经在运行中。\n请查看任务栏或系统托盘中的图标。")
         return 0
     _SINGLE_INSTANCE_HANDLE = handle
 
-    config_path, config_note = prepare_default_config(args.config)
+    if preview:
+        config_path, config_note = get_app_dir() / "preview" / "config.json", ""
+        config_path.parent.mkdir(parents=True, exist_ok=True)
+    else:
+        config_path, config_note = prepare_default_config(args.config)
 
     root = tk.Tk()
     root.withdraw()
     app: StreamPickApp | None = None
     code = 0
     try:
-        app = StreamPickApp(root, config_path, minimized=bool(args.minimized))
+        app = StreamPickApp(root, config_path, minimized=bool(args.minimized), preview=preview)
         if config_note:
             log.info("%s", config_note)
         root.mainloop()

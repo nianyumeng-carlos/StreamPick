@@ -81,6 +81,55 @@ class RecorderCommandTests(unittest.TestCase):
 
 
 class ReconnectMergeTests(unittest.TestCase):
+    def test_same_size_replacement_before_merge_survives(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            first, second = (Path(tmp) / n for n in ("one.flv", "two.flv"))
+            session = RecorderSession(Mock(get_settings=GlobalSettings), "1", SimpleNamespace(title="test", streamer="demo"))
+            group = []
+            for i, path in enumerate((first, second)):
+                path.write_bytes(b"AAA")
+                part = make_segment(i, "end", str(path))
+                part.size = 3
+                part.file_stamp = path.stat()
+                group.append(part)
+            replacement = Path(tmp) / "new.flv"
+            replacement.write_bytes(b"NEW")
+            replacement.replace(second)
+
+            def fake_run(cmd, **kwargs):
+                Path(cmd[-1]).write_bytes(b"AAANEW")
+                return SimpleNamespace(returncode=0, stderr=b"")
+
+            media = [{"duration": n, "streams": ["video"]} for n in (1, 1, 2)]
+            with patch("stream_pick.recorder.probe", side_effect=media), patch(
+                "stream_pick.recorder.subprocess.run", side_effect=fake_run
+            ) as run:
+                session._merge_segment_group(group, Path("ffmpeg"))
+            self.assertTrue(second.exists())
+            self.assertEqual(second.read_bytes(), b"NEW")
+            self.assertEqual(first.read_bytes(), b"AAA")
+            run.assert_not_called()
+
+    def test_recording_diagnostics_hide_signed_urls(self):
+        import io
+        import tempfile
+        from datetime import datetime
+
+        with tempfile.TemporaryDirectory() as tmp:
+            info = SimpleNamespace(title="test")
+            session = RecorderSession(Mock(ffmpeg_path=lambda: Path("ffmpeg")), "1", info)
+            url = "https://example.invalid/live?token=PRIVATE"
+            candidate = SimpleNamespace(url=url, line=SimpleNamespace(headers={}, cdn="demo"), scheme="https")
+            process = Mock(stderr=io.BytesIO(f"Error opening input {url}\nCookie: sid=PRIVATE\n".encode()))
+            process.poll.return_value = 1
+            with patch("stream_pick.recorder.subprocess.Popen", return_value=process):
+                result = session._record_media(candidate, Path(tmp)/"a.flv", info, None,
+                                               datetime.now(), 1, "test", GlobalSettings(min_free_mb=0))
+            self.assertTrue(result.stderr_tail)
+            self.assertNotIn("PRIVATE", str(result.stderr_tail))
+
     def test_groups_drop_parts_until_intentional_split(self) -> None:
         segments = [
             make_segment(1, "end"),
@@ -151,6 +200,7 @@ class ReconnectMergeTests(unittest.TestCase):
             ]
             group[0].size = 3
             group[1].size = 4
+            group[0].file_stamp, group[1].file_stamp = first.stat(), second.stat()
 
             def fake_run(cmd, **kwargs):
                 Path(cmd[-1]).write_bytes(b"AAABBBB")
@@ -196,6 +246,7 @@ class ReconnectMergeTests(unittest.TestCase):
                 make_segment(2, "stop", str(second)),
             ]
             group[0].size, group[1].size = 3, 4
+            group[0].file_stamp, group[1].file_stamp = first.stat(), second.stat()
             with patch("stream_pick.recorder.probe", return_value={"duration": 1, "streams": []}), patch(
                 "stream_pick.recorder.subprocess.run",
                 return_value=SimpleNamespace(returncode=1, stderr=b"bad"),

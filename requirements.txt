@@ -6,3 +6,5 @@ requests>=2.31
 streamlink>=7.0
 yt-dlp>=2025.1.1
 xhshow>=0.2.0
+websocket-client>=1.8,<2
+playwright>=1.50,<2

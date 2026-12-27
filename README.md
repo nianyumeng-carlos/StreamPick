@@ -1,4 +1,18 @@
-# 拾流 StreamPick 1.8.0
+# 拾流 StreamPick 2.0.0
+
+[下载 Windows 64 位正式版](https://github.com/nianyumeng-carlos/StreamPick/releases/download/v2.0.0/StreamPick-2.0.0-win64.zip) · [查看 2.0 操作指南、同类工具调研和架构说明](docs/2.0.md)
+
+以下 2.0 界面截图使用独立预览模式和示例数据。正式版默认使用用户配置。
+
+![按日回顾](docs/screenshots/review-2.png)
+
+- **每日回顾** 选日期和主播，查看录播分布，勾选后点「直接合成」。无需剪辑或分析。可以排除已反馈的误录，也可一次为当日多个房间分别制作合集。
+- **导出队列** 后台依次导出，支持暂停后续任务、取消、失败重试和重开恢复。MP4 中自带章节，可直接跳到下一条录播或舞段。
+- **打点与缩放** 录制时按 F8 标记高光，回看时可批量转为舞段。时间轴滚轮放大、右键还原。Ctrl+6 打开每日回顾，Ctrl+7 打开队列。
+- **弹幕录制** 虎牙、B 站和抖音（试验中）可在直播间打开「同步录制弹幕」。默认关闭，每个房间单独记住。保留干净原片和同名弹幕字幕。B 站和抖音需要本机 Edge 或 Chrome，抖音游客模式尚未验证真实消息接收。可单独回看或[导出带弹幕的视频、舞段和合集](docs/2.0.md#同步录制弹幕)。
+- **自动录制时段** 在房间设置里按本地时间设置多个时段，支持跨午夜。留空仍为全天。时段外继续检查开播，暂停自动录制和跳舞检测，手动开始不受影响。
+
+![打点与切片](docs/screenshots/pins-2.png)
 
 **[同日合集](#同日合集)** 在录播库选中一条视频，点击「同日合集」，即可按时间排列同一主播当天的录播。默认直接拼接完整视频，无需剪辑。也支持多选文件或仅导出标记舞段。
 
@@ -49,7 +63,7 @@
 
 ### 使用发布包
 
-1. 解压 `StreamPick-1.8.0-win64.zip`，双击 `StreamPick.exe`。
+1. 等录制和导出完成后从托盘退出旧版。将 ZIP 解压到新目录，双击 `StreamPick.exe`。保留旧目录、录播和用户配置。需要隔离试用时可运行 `StreamPick.exe --preview`。
 2. 确保系统中有 FFmpeg：
    - 程序会自动在 `PATH`、程序目录、WinGet、Chocolatey、Scoop 等位置查找 `ffmpeg.exe`；
    - 也可以把 `ffmpeg.exe` 放在 `StreamPick.exe` 同目录，或下载 [FFmpeg](https://www.gyan.dev/ffmpeg/builds/) 后在“设置 → FFmpeg”里指定；
@@ -147,7 +161,6 @@ python -m stream_pick --config my.json check tiktok:laras.sterni
 
 ### 日志
 
-[日志页面示意（旧版）](docs/screenshots/logs.png)
 
 实时显示运行日志，支持复制、清空显示、打开日志目录。日志同时按天滚动写入 `logs\stream-pick.log`。
 
@@ -286,7 +299,7 @@ StreamPick/
 │  ├─ cli.py                    命令行实现
 │  ├─ gui/                      Tkinter 双栏工作台、录播库、剪辑器、设置、日志和对话框
 │  └─ ffmpeg_utils.py           FFmpeg 自动查找与版本探测
-├─ tests/                       单元测试（154 项）
+├─ tests/                       单元与集成测试（199 项）
 ├─ assets/                      应用图标
 ├─ docs/screenshots/            README 截图
 └─ scripts/build.ps1            PyInstaller 打包脚本
@@ -303,7 +316,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build.ps1
 .\scripts\build.ps1 -BundleFfmpeg
 ```
 
-打包脚本会生成 `release\StreamPick-1.8.0\`（含 `StreamPick.exe`、`stream-pick.exe`、README 和截图）以及 `release\StreamPick-1.8.0-win64.zip`。组装发布目录时只会覆盖程序文件、README、LICENSE 和 docs，会保留已有的 `recordings\`、`config.json` 与日志，避免重新打包误删用户数据。发布包打包了 MediaPipe、OpenCV、Streamlink、yt-dlp、xhshow，可执行文件和压缩包体积较大；程序运行时会先解压到 `C:\Users\Public\StreamPick\runtime`。默认不内嵌 FFmpeg，以控制体积；可用 `-BundleFfmpeg` 或手动将 `ffmpeg.exe` 放入发布目录。
+打包脚本会生成 `release\StreamPick-2.0.0\`（含 `StreamPick.exe`、`stream-pick.exe`、README 和截图）以及 `release\StreamPick-2.0.0-win64.zip`。组装发布目录时只会覆盖程序文件、README、LICENSE 和 docs，会保留已有的 `recordings\`、`config.json` 与日志，避免重新打包误删用户数据。发布包打包了 MediaPipe、OpenCV、Streamlink、yt-dlp、xhshow，可执行文件和压缩包体积较大；程序运行时会先解压到 `C:\Users\Public\StreamPick\runtime`。默认不内嵌 FFmpeg，以控制体积；可用 `-BundleFfmpeg` 或手动将 `ffmpeg.exe` 放入发布目录。
 
 > 注意：打包脚本保存为 UTF-8 with BOM，以确保 Windows PowerShell 5.1 正确解析中文提示；如果编辑后 BOM 丢失，脚本可能因编码问题启动失败。
 
@@ -330,9 +343,14 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build.ps1
 
 - 1.7.1 修复仅跳舞模式在膝盖出画时，节拍很强但动作和综合分持续为零的一类漏录。保留原有的灵敏度、确认时长、停舞收尾和循环重播保护。
 
+- 2.0.0 加入虎牙、B 站及抖音（试验中）的可选弹幕录制与字幕导出、每日回顾、分房间批量合成、可恢复的导出队列、MP4 章节、录制打点和按时段自动录制。测试覆盖数据库兼容、队列冲突、媒体打点与跨午夜规则。
 - 1.8.0 新增同日合集和跨文件拼接。可按房间和日期归组、手动多选、调整顺序、编辑舞段后返回合集。编码兼容时优先无损拼接，必要时统一转码为 MP4。
 
+- 2.0.0 修复断流合并时同尺寸替换文件可能被覆盖或删除的问题。隐藏录制与跳舞检测中包含常见敏感信息的 FFmpeg 诊断行，修复窗口版帮助显示。
+
 ## 验证情况
+
+- 2.0.0 使用合成素材验证拼接、混合编码转码、输出解码和原片哈希，覆盖取消与模拟空间不足。低帧率一小时时间轴和虚拟时钟测试不能代表真实多房间长录。
 
 - 1.8.0 的 154 项测试全部通过。新增覆盖同日归组、不同平台、FLV 转 MP4、手动多选、混合分辨率和静音视频、切片标记、文件占用、取消与重名保护。三段分别为 8、9、7 秒的示例视频直接拼接得到约 24 秒的完整音视频，原片哈希未变化。
 

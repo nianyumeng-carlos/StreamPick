@@ -207,6 +207,8 @@ class RoomConfig:
     dance_start_seconds: int = 0
     dance_stop_seconds: int = 0
     pre_roll_seconds: int = -1
+    schedule: str = ""
+    record_danmaku: bool = False
 
     def detection_settings(self, base: GlobalSettings) -> GlobalSettings:
         from dataclasses import replace
@@ -276,6 +278,8 @@ class RoomConfig:
             dance_start_seconds=_to_int(data.get("dance_start_seconds"), 0, 0, 60),
             dance_stop_seconds=_to_int(data.get("dance_stop_seconds"), 0, 0, 300),
             pre_roll_seconds=_to_int(data.get("pre_roll_seconds"), -1, -1, 30),
+            schedule=_to_text(data.get("schedule"), "", 200),
+            record_danmaku=_to_bool(data.get("record_danmaku"), False),
         )
 
     def to_dict(self) -> dict:

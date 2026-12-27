@@ -11,6 +11,19 @@ from stream_pick.gui.rooms_page import RoomCard
 from stream_pick.gui.theme import setup_theme
 
 
+class WindowedHelpTests(unittest.TestCase):
+    def test_help_without_stdout_does_not_start_app(self):
+        from unittest.mock import patch
+        from stream_pick.gui import app
+
+        with patch.object(app.sys, "stdout", None), patch.object(app, "_show_info") as info, \
+                patch.object(app, "_acquire_single_instance") as acquire:
+            for flag in ("-h", "--help"):
+                self.assertEqual(app.main([flag]), 0)
+                self.assertIn("--config", info.call_args.args[0])
+            acquire.assert_not_called()
+
+
 class FakeManager:
     def __init__(self) -> None:
         self.calls: list[tuple[str, str]] = []

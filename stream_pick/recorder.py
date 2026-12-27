@@ -14,10 +14,11 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from . import danmaku
 from .config import GlobalSettings, RoomConfig, normalize_proxy
 from .ffmpeg_utils import http_header_args
 from .huya import DEFAULT_UA, HUYA_HOME, StreamCandidate, build_candidates, pick_quality
-from .media import check_space, probe
+from .media import check_space, probe, safe_diagnostic
 from .naming import reserve_path
 from .models import RoomInfo, SegmentResult
 from .naming import format_duration, human_size, make_room_directory, make_segment_path, unique_path
@@ -31,6 +32,7 @@ STOP_REASON_LABELS = {
     "manual": "手动停止",
     "live_ended": "直播已结束",
     "replay": "已切换为轮播",
+    "schedule_end": "已到自动录制结束时间",
     "auto_disabled": "已关闭自动录制",
     "room_removed": "直播间已删除",
     "app_exit": "退出程序",
@@ -218,7 +220,10 @@ class RecorderSession(threading.Thread):
         self._phase = "connecting"
         self._reading = None
         self._samples = []
+        self._pins = []
         self._media_seconds = 0.
+        self._chat = None
+        self.chat_enabled = False
         self._prior_seconds = self._prior_bytes = 0
         self.disk_blocked = False
         self.lead_in = ()
@@ -230,6 +235,16 @@ class RecorderSession(threading.Thread):
             if self._current_path:
                 paths.append(self._current_path)
         return {p.resolve() for p in paths}
+
+    def pin(self) -> float:
+        """Use FFmpeg output time, never the live stream or wall clock."""
+        with self._lock:
+            if self._phase != "recording" or not self._current_path or self._media_seconds <= 0:
+                raise ValueError("请等待录制开始或断流重连完成")
+            t = round(self._media_seconds, 3)
+            if not self._pins or t - self._pins[-1][0] >= .25:
+                self._pins.append((t, ""))
+            return self._pins[-1][0]
 
     def on_dance(self, reading):
         with self._lock:
@@ -248,7 +263,8 @@ class RecorderSession(threading.Thread):
     def _index(self, segment, removed=()):
         try:
             self.manager.library.record(Path(segment.path), self.room_id, self._info.streamer,
-                                        segment.duration, segment.samples, segment.sensitivity, removed)
+                                        segment.duration, segment.samples, segment.sensitivity, removed,
+                                        pins=segment.pins, started=segment.started_at)
         except Exception:
             log.exception("%s 历史索引写入失败，视频仍保留", self._label())
 
@@ -283,6 +299,9 @@ class RecorderSession(threading.Thread):
                 "active": self.is_alive() and not self._stop_event.is_set(),
                 "recording": self._phase == "recording",
                 "phase": self._phase,
+                "pin_count": len(self._pins),
+                "chat_status": self._chat.state if self._chat else "",
+                "chat_count": self._chat.count if self._chat else 0,
                 "session_started_at": self._session_started_at,
                 "duration": max(0.0, now - self._session_started_at),
                 "segment_duration": max(0.0, now - self._current_started_at) if self._current_started_at else 0.0,
@@ -487,8 +506,20 @@ class RecorderSession(threading.Thread):
             if not prior or (prior.title, prior.quality, Path(prior.path).parent, Path(prior.path).suffix) != (
                     segment_title, quality_name, path.parent, path.suffix):
                 self._prior_seconds = self._prior_bytes = 0
-            self._mark_current(_media_seconds=0., _samples=[])
-            outcome = self._record_media(candidate, path, info, quality, start_dt, part, segment_title, settings)
+            self._mark_current(_media_seconds=0., _samples=[], _pins=[])
+            self.chat_enabled = room_cfg.record_danmaku
+            track = danmaku.ChatTrack(path, info, normalize_proxy(settings.proxy), lambda: self._media_seconds,
+                                      pool=getattr(self.manager, "web_chat", None))
+            self._mark_current(_chat=track)
+            try:
+                outcome = self._record_media(candidate, path, info, quality, start_dt, part, segment_title, settings)
+                try:
+                    file_stamp = path.stat() if outcome.size else None
+                except OSError:
+                    file_stamp = None
+            finally:
+                chat_stamp = track.close()
+                self._mark_current(_chat=None)
             self._mark_current(_phase="reconnecting")
             if outcome.started:
                 self._start_cover_download(info, room_dir, start_dt.timestamp())
@@ -508,6 +539,9 @@ class RecorderSession(threading.Thread):
                     reason=outcome.outcome,
                     duration=self._media_seconds or outcome.runtime,
                     samples=self._samples,
+                    pins=self._pins,
+                    chat_stamp=chat_stamp,
+                    file_stamp=file_stamp,
                     sensitivity=room_cfg.detection_settings(settings).dance_sensitivity,
                 )
                 self._prior_seconds += finished.duration
@@ -687,7 +721,7 @@ class RecorderSession(threading.Thread):
                         except ValueError:
                             pass
                     elif line and not line.partition("=")[0].replace("_", "").isalnum():
-                        stderr_lines.append(line[:400])
+                        stderr_lines.append(safe_diagnostic(line))
             except Exception:  # noqa: BLE001
                 pass
 
@@ -741,6 +775,8 @@ class RecorderSession(threading.Thread):
             if not started and size > 0 and self._media_seconds > 0:
                 announce()
                 started = True
+            if started and self._chat:
+                self._chat.enable(self.chat_enabled)
             if now >= next_check:
                 next_check = now + 2
                 try:
@@ -893,9 +929,14 @@ class RecorderSession(threading.Thread):
             settings = self.manager.get_settings()
             check_space(first.parent, settings.min_free_mb, old_total)
             stamps = [p.stat() for p in paths]
+            # The path could have been reused while later fragments were recording.
+            if any(part.file_stamp is None or not _same_segment(part.file_stamp, stamp)
+                   for part, stamp in zip(group, stamps)):
+                log.warning("%s 分段已变化，跳过合并", self._label())
+                return
             if len({(s.st_dev, s.st_ino) for s in stamps}) != len(paths):
                 return
-            inputs = [probe(ffmpeg_path, p) for p in paths]
+            inputs = [probe(ffmpeg_path, p, detailed=True) for p in paths]
             if any(item["streams"] != inputs[0]["streams"] for item in inputs):
                 log.warning("%s 媒体参数不同，保留原分段", self._label())
                 return
@@ -931,7 +972,7 @@ class RecorderSession(threading.Thread):
                     self._label(),
                 )
                 return
-            output = probe(ffmpeg_path, temp_path)
+            output = probe(ffmpeg_path, temp_path, detailed=True)
             expected = sum(i["duration"] for i in inputs)
             if (output["streams"] != inputs[0]["streams"]
                     or abs(output["duration"] - expected) > max(.75, expected * .005)
@@ -964,14 +1005,17 @@ class RecorderSession(threading.Thread):
             removed_files += 1
             removed_bytes += int(segment.size)
         # 第一段被合并结果覆盖；其余成功删除的分段从文件数和字节数中扣掉。
-        offset, samples = 0., []
+        offset, samples, pins = 0., [], []
         for part, media in zip(group, inputs):
             samples.extend((round(offset + t, 3), score, loop)
                            for t, score, loop in part.samples if t < media["duration"])
+            pins.extend((round(offset + min(t, media["duration"]), 3), name) for t, name in part.pins)
             offset += media["duration"]
         group[0].duration = output["duration"]
         group[0].samples = samples
+        group[0].pins = pins
         self._index(group[0], removed)
+        danmaku.merge(group, inputs)
         size_delta = merged_size - int(group[0].size) - removed_bytes
         with self._lock:
             self._session_segments = max(0, self._session_segments - removed_files)
