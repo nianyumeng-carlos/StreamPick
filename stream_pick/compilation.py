@@ -8,7 +8,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from . import clips, danmaku
-from .media import check_space, probe
+from .media import check_space, probe, source_revision
 from .naming import sanitize_component
 
 _DEFAULT = re.compile(r"^录制-(.+?)-(\d{8}-\d{6})-\d{3,}(?:-|$)")
@@ -64,6 +64,7 @@ class Source:
     media: dict
     marks: list
     chat_stamp: tuple | None = None
+    revision: str | None = None
 
     def spans(self, marked):
         return self.marks if marked else [(0.0, self.media["duration"])]
@@ -74,8 +75,7 @@ class Source:
     def verify(self, active):
         if self.path in active:
             raise ValueError(f"请等待录制或合并结束 · {self.path.name}")
-        stat = self.path.stat()
-        if (stat.st_mtime_ns, stat.st_size) != (self.stamp, self.size):
+        if self.revision != source_revision(self.path, self.stamp, self.size):
             raise ValueError(f"原片已变化，请重新选择 · {self.path.name}")
 
 
@@ -91,13 +91,19 @@ def prepare(ffmpeg, rows, library, active_paths, cancel, report, *, load_edits=T
             continue
         seen.add(path)
         report(index / len(rows), f"读取视频 {index + 1}/{len(rows)}")
-        stat = path.stat()
+        try:
+            stat = path.stat()
+        except OSError as exc:
+            raise ValueError("原片暂不可用，请恢复原件后重试或重新选择。") from exc
         stamp, size = stat.st_mtime_ns, stat.st_size
         if row.get("stamp", stamp) != stamp or row.get("size", size) != size:
             raise ValueError(f"原片已变化，请刷新录播库 · {path.name}")
         if path in active:
             raise ValueError(f"请等待录制或合并结束 · {path.name}")
-        media = probe(ffmpeg, path, detailed=True)
+        revision = source_revision(path, stamp, size)
+        if row.get("source_revision", revision) != revision:
+            raise ValueError("原片已变化，请重新选择后再导出。")
+        media = probe(ffmpeg, path, detailed=True, cancel=cancel)
         if not media["video"]:
             raise ValueError(f"未找到视频轨道 · {path.name}")
         edits = []
@@ -107,6 +113,7 @@ def prepare(ffmpeg, rows, library, active_paths, cancel, report, *, load_edits=T
                 edits = clips.highlights(samples or [], media["duration"], sensitivity)
         marks = clips.normalize_ranges(edits, media["duration"])
         source = Source(path, stamp, size, *recording_info(dict(row, stamp=stamp)), media, marks)
+        source.revision = revision
         if load_edits:
             source.chat_stamp = danmaku.track_stamp(path)
         source.verify(active)
@@ -134,8 +141,8 @@ def can_copy(sources):
     return all(s.media["streams"] == tracks for s in sources)
 
 
-def _validate(ffmpeg, output, seconds, audio, count):
-    info = probe(ffmpeg, output)
+def _validate(ffmpeg, output, seconds, audio, count, cancel):
+    info = probe(ffmpeg, output, cancel=cancel)
     if (not info["video"] or audio != info["audio"]
             or abs(info["duration"] - seconds) > max(0.45, 0.09 * count)):
         raise ValueError("合集时长或音视频轨校验失败，请检查源文件")
@@ -173,7 +180,7 @@ def _join(ffmpeg, base, files, target, seconds, audio, cancel, reserve, chapters
                   "-map_chapters", "1", "-map", "0:v:0", "-map", "0:a:0?",
                   "-c", "copy", "-movflags", "+faststart", str(target)]
     clips.run_export(cmd, cancel, target, reserve, update)
-    _validate(ffmpeg, target, seconds, audio, len(files))
+    _validate(ffmpeg, target, seconds, audio, len(files), cancel)
 
 
 def _normalize(ffmpeg, base, parts, tmp, total, audio, cancel, reserve, report, burn):
@@ -208,7 +215,7 @@ def _normalize(ffmpeg, base, parts, tmp, total, audio, cancel, reserve, report, 
         clips.run_export(cmd + [str(target)], cancel, target, reserve,
                          lambda t: report(.93 * (done + min(seconds, t)) / total,
                                           f"统一画面和声音 {i}/{len(parts)}"), cwd=tmp if render else None)
-        lengths.append(_validate(ffmpeg, target, seconds, audio, 1))
+        lengths.append(_validate(ffmpeg, target, seconds, audio, 1, cancel))
         files.append(target)
         done += seconds
     return files, lengths

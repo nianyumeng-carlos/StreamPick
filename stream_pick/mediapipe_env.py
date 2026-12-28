@@ -1,99 +1,177 @@
-"""Windows 下让 MediaPipe 从纯 ASCII 路径加载。
-
-MediaPipe 的 C++ 图运行时会用本地路径打开数据/模型文件；当 Python 包安装在
-包含中文或其它非 ASCII 字符的路径（例如中文 Windows 用户名目录）时，
-``mp.solutions.pose.Pose`` 会报 ``FileNotFoundError``，即使文件确实存在。
-这里通过位于 ``C:\\Users\\Public`` 等 ASCII 路径下的目录联接（junction）导入
-同一个包，让 MediaPipe 计算出的资源根目录保持纯 ASCII，不需要复制任何文件。
-"""
-
+"""Keep MediaPipe 0.10 Pose assets local, including frozen Unicode installs."""
 from __future__ import annotations
 
-import importlib.util
+import hashlib
+import itertools
 import os
+import stat
+import weakref
+import shutil
 import sys
+import tempfile
+import threading
 from pathlib import Path
 
-_PREPARED = False
-_RUNTIME_ROOT: str | None = None
+_LOCK = threading.RLock()
+_ASSETS = (
+    "modules/pose_landmark/pose_landmark_cpu.binarypb",
+    "modules/pose_landmark/pose_landmark_lite.tflite",
+    "modules/pose_detection/pose_detection.tflite",
+)
+_cache = None
 
 
-def _candidate_roots() -> list[Path]:
-    roots: list[Path] = []
-    for name in ("PUBLIC", "ProgramData"):
-        value = os.environ.get(name)
-        if value:
-            roots.append(Path(value) / "StreamPick" / "mediapipe-runtime")
-    roots.append(Path(r"C:\ProgramData") / "StreamPick" / "mediapipe-runtime")
-    unique: list[Path] = []
-    for root in roots:
-        if root not in unique:
-            unique.append(root)
-    return unique
+class PoseResourceError(RuntimeError):
+    """Only a fixed, user-facing message, without any local paths."""
 
 
-def _remove_junction(path: Path) -> None:
-    """只移除目录联接本身，不递归进入目标目录。"""
+def _short_path(path: Path) -> Path | None:
+    # Windows may disable 8.3 aliases, or the alias can itself contain Unicode.
+    import ctypes
+    buf = ctypes.create_unicode_buffer(32768)
+    n = ctypes.windll.kernel32.GetShortPathNameW(str(path), buf, len(buf))
+    if 0 < n < len(buf) and buf.value.isascii():
+        try:
+            if os.path.samefile(path, buf.value):
+                return Path(buf.value)
+        except OSError:
+            pass
+    return None
+
+
+def _locations(root: Path):
     try:
-        os.rmdir(path)
+        temp = Path(tempfile.gettempdir())
+        yield temp if str(temp).isascii() else (_short_path(temp) or temp)
     except OSError:
         pass
+    # Use existing install ancestors only. Do not create a shared import path.
+    for parent in root.parents:
+        if len(parent.parts) >= 3 and str(parent).isascii():
+            yield parent
+            break
 
 
-def prepare_mediapipe_import() -> str | None:
-    """确保 ``import mediapipe`` 从 ASCII 路径加载。
+class _PoseDirectory(tempfile.TemporaryDirectory):
+    """On Windows an open graph can be read by MediaPipe but not unlinked by a peer."""
+    _guard = None
 
-    返回所使用的 ASCII 运行时目录；无需或无法准备时返回 ``None``。
-    函数幂等，可在任意线程中首次导入 MediaPipe 之前调用。
-    """
-    global _PREPARED, _RUNTIME_ROOT
-    if _PREPARED:
-        return _RUNTIME_ROOT
-    if sys.platform != "win32":
-        _PREPARED = True
-        return None
+    def protect(self, graph):
+        self._guard = graph.open("rb")
+        # Registered after TemporaryDirectory's finalizer, so the guard closes first.
+        weakref.finalize(self, self._guard.close)
+
+    def cleanup(self):
+        if self._guard:
+            self._guard.close()
+        super().cleanup()
+
+
+def _prefix(package):
+    tag = hashlib.sha256(os.fsencode(str(package))).hexdigest()[:16]
+    return f"streampick-pose-v2-{tag}-"
+
+
+def _matches(folder, package, paths, dirs):
+    # Check each level before entering it. Skip mixed or redirected trees.
+    expected = set(paths) | set(dirs)
+    for rel in dirs:
+        d = folder / rel
+        info = d.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            return False
+        names = {p.name for p in expected if p != rel and p.parent == rel}
+        if {p.name for p in d.iterdir()} != names:
+            return False
+    for rel, name in zip(paths, _ASSETS):
+        f, original = folder / rel, package / name
+        info = f.lstat()
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                or info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
+                or info.st_size != original.stat().st_size or f.read_bytes() != original.read_bytes()):
+            return False
+    return True
+
+
+def _reclaim(parent, package):
+    """Recover only this installation's complete, unchanged Windows scratch copies."""
+    if os.name != "nt":
+        return
+    paths = [Path("mediapipe") / name for name in _ASSETS]
+    dirs = sorted({p for path in paths for p in path.parents}, key=lambda p: len(p.parts))
     try:
-        spec = importlib.util.find_spec("mediapipe")
-    except Exception:  # noqa: BLE001
-        spec = None
-    if spec is None or not spec.origin:
-        _PREPARED = True
-        return None
-    package_dir = Path(spec.origin).resolve().parent
-    if str(package_dir).isascii():
-        _PREPARED = True
-        return None
-
-    # 先移除可能已从非 ASCII 路径导入的模块，确保下一次 import 命中联接路径。
-    for name in list(sys.modules):
-        if name == "mediapipe" or name.startswith("mediapipe."):
-            del sys.modules[name]
-
-    for runtime_root in _candidate_roots():
-        if not str(runtime_root).isascii():
-            continue
-        link = runtime_root / "mediapipe"
-        try:
-            runtime_root.mkdir(parents=True, exist_ok=True)
-            if link.exists():
-                try:
-                    same = os.path.samefile(link, package_dir)
-                except OSError:
-                    same = False
-                if not same:
-                    _remove_junction(link)
-            if not link.exists():
-                import _winapi
-
-                _winapi.CreateJunction(str(package_dir), str(link))
-            if not (link / "python" / "solutions" / "pose.py").exists():
+        for folder in itertools.islice(parent.glob(_prefix(package) + "????????"), 8):
+            try:
+                if not _matches(folder, package, paths, dirs):
+                    continue
+                # Graph first. A live owner or another cleaner stops this attempt.
+                for rel in paths:
+                    (folder / rel).unlink()
+                for rel in reversed(dirs):
+                    (folder / rel).rmdir()
+            except OSError:
                 continue
-            if str(runtime_root) not in sys.path:
-                sys.path.insert(0, str(runtime_root))
-            _RUNTIME_ROOT = str(runtime_root)
-            _PREPARED = True
-            return _RUNTIME_ROOT
-        except OSError:
+    except OSError:
+        pass  # Cleanup is optional, including on restricted or read-only drives.
+
+
+def _resource_root(package: Path) -> Path:
+    global _cache
+    # Check before Pose can enter its optional model download path.
+    try:
+        if any((package / name).stat().st_size <= 0 for name in _ASSETS):
+            raise FileNotFoundError
+    except OSError:
+        raise PoseResourceError("姿态模型文件缺失或不可读，请恢复完整程序目录。") from None
+
+    root = package.parent
+    if sys.platform != "win32" or str(root).isascii():
+        return root
+    if _cache is not None and _cache[0] == package:
+        return Path(_cache[1].name)
+    short = _short_path(root)
+    if short:
+        return short
+
+    # One process-owned, automatically cleaned data copy. No code, shared
+    # junction, sys.path mutation, user media, or recording identifiers.
+    for parent in _locations(root):
+        if not str(parent).isascii():
             continue
-    _PREPARED = True
-    return None
+        tmp = None
+        try:
+            _reclaim(parent, package)
+            tmp = _PoseDirectory(prefix=_prefix(package), dir=parent)
+            target = Path(tmp.name)
+            for name in _ASSETS:
+                dest = target / "mediapipe" / name
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(package / name, dest)
+                if name == _ASSETS[0]:
+                    tmp.protect(dest)
+        except OSError:
+            if tmp is not None:
+                tmp.cleanup()
+            continue
+        _cache = (package, tmp)
+        return target
+    raise PoseResourceError("无法准备姿态模型，请将程序放到可写的纯英文路径后重试。")
+
+
+def create_pose(**options):
+    """MediaPipe resets its global graph root from solution_base.__file__ per constructor."""
+    with _LOCK:
+        from mediapipe.python import solution_base
+        from mediapipe.python.solutions import pose
+
+        original = solution_base.__file__
+        package = Path(original).absolute().parents[1]
+        root = _resource_root(package)
+        if root == package.parent:
+            return pose.Pose(**options)
+        try:
+            # Only direct the native graph loader to the ASCII data location.
+            solution_base.__file__ = str(root / "mediapipe/python/solution_base.py")
+            return pose.Pose(**options)
+        finally:
+            solution_base.__file__ = original

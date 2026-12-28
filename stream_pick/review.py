@@ -7,6 +7,7 @@ from datetime import date, datetime
 from pathlib import Path
 
 from .clips import normalize_ranges
+from .library import ScanStatus
 from .compilation import recording_info
 
 
@@ -53,12 +54,13 @@ class Album:
         return sum(e.row.get("duration") or 0 for e in self.entries)
 
 
-def catalog(rows, active=()):
+def catalog(rows, active=(), *, status=None):
     """Only finished, identifiable recordings can share an automatic compilation."""
+    status = status or ScanStatus()
     by_day = defaultdict(lambda: defaultdict(list))
     for row in rows:
         path = Path(row["path"])
-        if path in active or path.stem.endswith("-预录") or not path.is_file():
+        if path in active or path.stem.endswith("-预录") or not status.visible(path):
             continue
         entry = Entry.from_row(row)
         key = (entry.room, "" if entry.room else str(path))

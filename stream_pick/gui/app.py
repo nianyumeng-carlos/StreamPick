@@ -6,6 +6,7 @@ import argparse
 import ctypes
 import logging
 import queue
+import sqlite3
 import sys
 import threading
 import time
@@ -530,6 +531,9 @@ class StreamPickApp:
     def enqueue(self, plans):
         try:
             added = self.exports.enqueue(plans)
+        except sqlite3.Error:
+            messagebox.showerror("无法加入队列", "队列写入未确认，请检查历史库后重试。", parent=self.root)
+            return
         except Exception as exc:
             messagebox.showerror("无法加入队列", str(exc), parent=self.root)
             return

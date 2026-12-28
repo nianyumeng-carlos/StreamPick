@@ -25,6 +25,7 @@ from .dance import DANCE_SNAPSHOT_STALE_SECONDS, DanceWatcher
 from .errors import InvalidRoomRefError
 from .ffmpeg_utils import find_ffmpeg
 from .library import Library
+from .start_reason import dance_code
 from .models import RoomInfo, SegmentResult
 from .naming import make_room_directory
 from .platforms import (
@@ -34,7 +35,7 @@ from .platforms import (
     normalize_platform,
     split_room_key,
 )
-from .recorder import RecorderSession
+from .recorder import RecorderSession, _has_decoded_frame
 from .web_chat import WebChat
 
 log = logging.getLogger("stream_pick")
@@ -91,6 +92,7 @@ class RoomWorker(threading.Thread):
         self.consecutive_errors = 0
         self.manual_force = False
         self.manual_paused = False
+        self._manual_request = None
         if initial_info is not None:
             self._last_status = initial_info.status
             self._last_live_id = (
@@ -348,6 +350,7 @@ class RoomWorker(threading.Thread):
                         status == "replay" and not cfg.record_replay
                     )
                 if clear_flags:
+                    self._manual_request = None
                     self.manual_force = False
                     self.manual_paused = False
                 # 新场直播/轮播不受上一场录制结束后的冷却时间限制
@@ -416,8 +419,14 @@ class RoomWorker(threading.Thread):
             elif command == "reload":
                 self._wake.set()
 
+    def _enable_manual(self, session_alive: bool, batch: bool) -> None:
+        self._manual_request = None if session_alive else ("batch" if batch else "manual")
+        self.manual_force = True
+        self.manual_paused = False
+
     def _command_start(self, payload: dict[str, Any]) -> None:
         quiet = bool(payload.get("quiet"))
+        batch = bool(payload.get("batch"))
         cfg = self._get_cfg()
         with self._lock:
             info = self.info
@@ -427,8 +436,7 @@ class RoomWorker(threading.Thread):
             return
         if info is None:
             if not quiet:
-                self.manual_force = True
-                self.manual_paused = False
+                self._enable_manual(session_alive, batch)
                 log.info("%s 正在查询直播间信息…", self._label())
             self._trigger_poll()
             return
@@ -442,14 +450,12 @@ class RoomWorker(threading.Thread):
             return
         if not info.recordable:
             if info.status == "live":
-                self.manual_force = True
-                self.manual_paused = False
+                self._enable_manual(session_alive, batch)
                 if not quiet:
                     log.warning("%s 暂未获取到直播流，将在获取到后尝试录制", self._label())
                 self._trigger_poll()
             return
-        self.manual_force = True
-        self.manual_paused = False
+        self._enable_manual(session_alive, batch)
         with self._lock:
             self._next_session_attempt = 0.0
             if session_alive:
@@ -464,6 +470,7 @@ class RoomWorker(threading.Thread):
             had_force = self.manual_force
         if not session_alive and not had_force:
             return
+        self._manual_request = None
         self.manual_force = False
         self.manual_paused = True
         with self._lock:
@@ -537,7 +544,16 @@ class RoomWorker(threading.Thread):
                 self._session_started_manual = bool(self.manual_force and not self.manual_paused)
             if dance_auto and hasattr(self._dance_watcher, "buffer"):
                 new_session.lead_in = self._dance_watcher.buffer.snapshot()
+            # The worker owns this decision. Freeze it before the recording thread starts.
+            if isinstance(new_session, RecorderSession):
+                if self._session_started_manual:
+                    new_session.start_reason = self._manual_request or "force"
+                elif dance_auto:
+                    new_session.start_reason = dance_code((self._dance_snapshot or {}).get("gate_opening"))
+                else:
+                    new_session.start_reason = "replay" if info.status == "replay" else "auto"
             new_session.start()
+            self._manual_request = None
             if dance_auto:
                 log.info("%s 检测到跳舞，正在连接录制流", self._label())
         except Exception as exc:  # noqa: BLE001
@@ -733,7 +749,7 @@ class RecorderManager:
         query: bool = False,
     ) -> None:
         self.config_path = Path(config_path)
-        self.library = Library(self.config_path)
+        self.library = Library(self.config_path, verify_pending=self._verify_pending)
         self.web_chat = WebChat(self.config_path)
         self.monitor = monitor
         self._lock = threading.RLock()
@@ -1076,7 +1092,7 @@ class RecorderManager:
         with self._lock:
             workers = list(self._workers.values())
         for worker in workers:
-            worker.post_command("start_manual", {"quiet": True})
+            worker.post_command("start_manual", {"quiet": True, "batch": True})
 
     def stop_all(self) -> None:
         with self._lock:
@@ -1116,6 +1132,15 @@ class RecorderManager:
             if session:
                 return session.pin()
         raise ValueError("请先开始录制")
+
+    def _verify_pending(self, path: Path, cancel=None) -> bool | None:
+        if path.resolve() in self.active_paths():
+            return False
+        exe = self.ffmpeg_path()
+        if not exe:
+            return None
+        result = _has_decoded_frame(exe, path, cancel)
+        return False if path.resolve() in self.active_paths() else result
 
     def active_paths(self) -> set[Path]:
         with self._lock:

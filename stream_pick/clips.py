@@ -26,7 +26,8 @@ def normalize_ranges(ranges, duration: float) -> list[Range]:
             raise ValueError("请检查起止时间，片段必须在视频时长范围内")
         end = min(duration, end)
         if result and start < result[-1][1]:
-            start = result.pop()[0]
+            start, previous_end = result.pop()
+            end = max(previous_end, end)
         result.append((start, end))
     return result
 
@@ -104,7 +105,8 @@ def analyze(ffmpeg, path, media, cancel, report, detector_factory=DanceDetector)
         detector = detector_factory()
         stack.callback(detector.close)
         if not detector.reading().pose_available:
-            raise RuntimeError("姿态检测不可用，请检查 MediaPipe 或手动标记片段。")
+            raise RuntimeError(getattr(detector, "pose_error", None) or
+                               "姿态检测不可用，请检查 MediaPipe 或手动标记片段。")
         video = stack.enter_context(_reader(base + [
             "-map", "0:v:0", "-vf", f"fps={fps},scale={w}:{h}:flags=area",
             "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"], cancel))
@@ -195,7 +197,7 @@ def export(ffmpeg, path, ranges, cancel, report, *, precise=True, combine=False,
            reserve=1024, folder=None, burn=False):
     """Validate staged outputs before publishing. Never edit the input."""
     path = Path(path).resolve()
-    media = probe(ffmpeg, path)
+    media = probe(ffmpeg, path, cancel=cancel)
     ranges = normalize_ranges(ranges, media["duration"])
     if not media["video"] or not ranges:
         raise ValueError("请选择有效的视频片段")
@@ -229,7 +231,7 @@ def export(ffmpeg, path, ranges, cancel, report, *, precise=True, combine=False,
                 cmd += ["-c", "copy", "-avoid_negative_ts", "make_zero"]
             run_export(cmd + [str(target)], cancel, target, reserve,
                  lambda t: report(min(.99, (done + min(t, end-start))/total), f"正在导出 {i}/{len(ranges)}"), cwd=tmp if burn else None)
-            output = probe(ffmpeg, target)
+            output = probe(ffmpeg, target, cancel=cancel)
             if (not output["video"] or media["audio"] != output["audio"] or
                     (precise and abs(output["duration"] - (end-start)) > max(.5, (end-start)*.01))):
                 raise ValueError("切片音视频轨或时长校验失败，请检查源文件")
@@ -237,13 +239,16 @@ def export(ffmpeg, path, ranges, cancel, report, *, precise=True, combine=False,
             files.append((target, stem if whole else f"{stem}-舞段{i:02d}-{int(start)}s"))
             done += end - start
         if combine and len(files) > 1:
+            check_cancelled(cancel)
+            # The joined file coexists with every staged clip until validation.
+            check_space(folder, reserve, sum(f.stat().st_size for f, _ in files))
             listing = Path(tmp) / "list.txt"
             listing.write_text("".join(f"file '{f.name}'\n" for f, _ in files), encoding="utf8")
             target = Path(tmp) / "all.mp4"
             run_export(base + ["-f", "concat", "-i", str(listing), "-c", "copy", "-movflags",
                          "+faststart", str(target)], cancel, target, reserve,
                  lambda t: report(min(.99, (done + t*.1)/total), "正在合成舞蹈合集"))
-            merged = probe(ffmpeg, target)
+            merged = probe(ffmpeg, target, cancel=cancel)
             if (not merged["video"] or merged["audio"] != media["audio"] or
                     abs(merged["duration"] - duration) > max(.5, len(files)*.1)):
                 raise ValueError("合集时长或音视频轨校验失败")

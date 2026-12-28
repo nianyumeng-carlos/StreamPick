@@ -380,7 +380,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_clips.add_argument("--range", nargs=2, metavar=("START", "END"), action="append",
                          help="起止秒数或时分秒，可重复指定")
     p_clips.add_argument("--export", choices=["exact", "fast", "collection"],
-                         help="精确 MP4、快速 MKV 或 MP4 合集")
+                         help="精确 MP4、快速 MKV 或 MP4 合集。fast 可能保留选区前后的画面和声音，严格裁切请用 exact")
     sub.add_parser("run", help="前台运行（自动录制所有已配置直播间，Ctrl+C 退出）")
     sub.add_parser("version", help="显示版本")
     return parser

@@ -20,7 +20,7 @@ from .config import GlobalSettings, RoomConfig, normalize_proxy
 from .ffmpeg_utils import http_header_args
 from .huya import DEFAULT_UA, HUYA_HOME, StreamCandidate, build_candidates
 from .media import safe_diagnostic
-from .mediapipe_env import prepare_mediapipe_import
+from .mediapipe_env import PoseResourceError, create_pose
 from .models import QualityOption, RoomInfo
 
 try:  # 检测依赖体积较大，缺失时让普通录制仍可使用
@@ -228,6 +228,7 @@ class DanceReading:
     loop_detected: bool = False
     loop_period: float = 0.0
     cropped_torso_score: float = 0.0
+    gate_opening: tuple[float, float, float] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -250,6 +251,7 @@ class DanceGate:
         self.above_since: float | None = None
         self.below_since: float | None = None
         self.since = 0.0
+        self.opening = None
         self._last_now = 0.0
         self._paused_at: float | None = None
 
@@ -295,6 +297,7 @@ class DanceGate:
                     self.above_since = now
                 if now - self.above_since >= self.start_seconds:
                     self.state = "dancing"
+                    self.opening = (score, self.start_threshold, self.start_seconds)
                     self.since = now
                     self.above_since = None
                     self.below_since = None
@@ -309,6 +312,7 @@ class DanceGate:
                     self.below_since = now
                 if now - self.below_since >= self.stop_seconds:
                     self.state = "watching"
+                    self.opening = None
                     self.since = now
                     self.above_since = None
                     self.below_since = None
@@ -325,6 +329,7 @@ class DanceGate:
             self.state = "watching"
 
     def reset(self, now: float | None = None) -> None:
+        self.opening = None
         self._paused_at = None
         """立即回到未跳舞状态（循环重播、检测流长时间失效时使用）。"""
         self.state = "watching"
@@ -541,6 +546,7 @@ class DanceDetector:
         self._loop_candidate_count = 0
         self._pose = None
         self._pose_available = False
+        self.pose_error = None
         if enable_pose and np is not None:
             self._create_pose(pose_impl)
 
@@ -548,10 +554,7 @@ class DanceDetector:
     def _create_pose(self, pose_impl: Any) -> None:
         if pose_impl is None:
             try:
-                prepare_mediapipe_import()
-                import mediapipe as mp
-
-                self._pose = mp.solutions.pose.Pose(
+                self._pose = create_pose(
                     static_image_mode=False,
                     model_complexity=0,
                     smooth_landmarks=True,
@@ -561,7 +564,9 @@ class DanceDetector:
                 )
                 self._pose_available = True
             except Exception as exc:  # noqa: BLE001 - 依赖不可用时退回画面运动判断
-                log.warning("MediaPipe Pose 不可用，跳舞检测将退回画面运动判断：%s", exc)
+                self.pose_error = str(exc) if isinstance(exc, PoseResourceError) else None
+                log.warning("MediaPipe Pose 不可用，跳舞检测将退回画面运动判断：%s",
+                            self.pose_error or type(exc).__name__)
                 self._pose = None
                 self._pose_available = False
             return
@@ -599,11 +604,10 @@ class DanceDetector:
         self._pose_body_ema = 0.0
 
     @staticmethod
-    def _loop_feature(rgb: Any) -> Any | None:
+    def _loop_feature(gray: Any) -> Any | None:
         """把画面压成 32x18 灰度块均值，作为循环重播指纹。"""
         if np is None:
             return None
-        gray = rgb.astype(np.float32).mean(axis=2)
         block_h = gray.shape[0] // LOOP_FEATURE_HEIGHT
         block_w = gray.shape[1] // LOOP_FEATURE_WIDTH
         if block_h <= 0 or block_w <= 0:
@@ -705,6 +709,141 @@ class DanceDetector:
                 removed = self._audio_chunks.popleft()
                 self._audio_samples -= int(len(removed))
 
+    @staticmethod
+    def _localized_motion(previous, current, delta, motion):
+        """Separate a flat sliding overlay from multiple moving regions."""
+        mask = np.abs(delta) > 0.10
+        count = np.count_nonzero(mask)
+        if count < max(10, mask.size * 0.012):
+            return motion
+        # A bright/dark flat sticker leaves the same intensity on the leading
+        # and trailing edges. Check both directions and both silhouettes.
+        rising = delta > 0.10
+        falling = delta < -0.10
+        old, new = previous[::4, ::4], current[::4, ::4]
+        if min(np.count_nonzero(rising), np.count_nonzero(falling)) >= count * 0.25:
+            for foreground in (np.maximum(old, new), np.minimum(old, new)):
+                samples = foreground[mask]
+                level = np.median(samples)
+                if np.count_nonzero(np.abs(samples - level) < 6) < count * 0.94:
+                    continue
+                # Adjacent high-contrast outliers are a second moving part,
+                # even when a much larger, plain torso dominates the mask.
+                other = mask & (np.abs(foreground - level) >= 6)
+                if ((other[1:] & other[:-1]).any()
+                        or (other[:, 1:] & other[:, :-1]).any()):
+                    continue
+                if all(DanceDetector._solid_patch(img, level) for img in (old, new)):
+                    # Keep weak evidence of actual pixel motion for the UI.
+                    # At most 0.20 on the motion ramp, below the no-pose
+                    # trigger even at high sensitivity and full audio score.
+                    return min(motion, 0.009)
+        # A small performer in a split layout has less screen area. Require
+        # separated changes in several rows AND columns before compensating.
+        if motion < 0.035 and count < mask.size * 0.12:
+            across = ~mask[:, :-1] & mask[:, 1:]
+            down = ~mask[:-1] & mask[1:]
+            if (np.count_nonzero(across.sum(axis=1) >= 2) >= 3
+                    and np.count_nonzero(down.sum(axis=0) >= 2) >= 3):
+                rows, cols = np.nonzero(mask)
+                half = mask.shape[1] // 2
+                # Only normalize by half the image area when the activity
+                # stays in one pane and extends over much of its height.
+                if ((cols.max() < half or cols.min() >= half)
+                        and rows.max() - rows.min() >= mask.shape[0] * 0.40):
+                    return min(0.035, motion * 2.0)
+        return motion
+
+    @staticmethod
+    def _solid_patch(img, level):
+        y, x = np.nonzero(np.abs(img - level) < 6)
+        if not y.size or y.size > img.size * 0.50:
+            return False
+        area = (int(x.max() - x.min()) + 1) * (int(y.max() - y.min()) + 1)
+        return y.size >= 0.68 * area
+
+    @staticmethod
+    def _zoom_matches(previous, current):
+        """Confirm global zoom on smoothed sparse samples, with a local veto."""
+        h, w = current.shape
+        # Five-pixel box filter keeps dense texture and rounding noise from
+        # dominating. Work at one pixel precision for the alignment.
+        def smooth(frame):
+            rows = sum(frame[k:k+h-4, :] for k in range(5))
+            return sum(rows[:, k:k+w-4] for k in range(5)) * 0.04
+
+        old, new = smooth(previous), smooth(current)
+        cy, cx = (h - 5) / 2, (w - 5) / 2
+        y = np.arange(1, h - 5, max(1, h // 15))
+        x = np.arange(1, w - 5, max(1, w // 22))
+        ref = new[y[:, None], x]
+        scales = np.arange(86, 115, dtype=np.float32)[:, None] / 100
+        yy = np.rint((y - cy) * scales + cy).astype(int)
+        xx = np.rint((x - cx) * scales + cx).astype(int)
+        valid = ((yy >= 0) & (yy < h - 4))[:, :, None] & (
+            (xx >= 0) & (xx < w - 4))[:, None, :]
+        diff = np.abs(old[yy.clip(0, h-5)[:, :, None], xx.clip(0, w-5)[:, None, :]] - ref)
+        errors = (valid * diff).sum(axis=(1, 2)) / valid.sum(axis=(1, 2))
+        best = int(errors.argmin())
+        if errors[best] >= 0.35 * errors[14] or errors[best] >= 5:
+            return False
+        # Reject alignments leaving independently moving high-contrast parts.
+        return np.count_nonzero((diff[best] > 26) & valid[best]) <= 1
+
+    @staticmethod
+    def _scene_motion(previous, current, delta, raw_diff, *, tracked=False):
+        """Keep local motion; discount broad lighting shifts and rigid camera pans."""
+        if raw_diff <= 0.0025:
+            return raw_diff
+        motion = raw_diff
+        if abs(float(delta.mean())) >= 0.70 * raw_diff:
+            motion = float(np.abs(delta - np.median(delta)).mean())
+        changed = np.count_nonzero(np.abs(delta) > 1.5 / 255) / delta.size
+        # These heuristics address the motion-only fallback. A tracked
+        # person can wear a solid shirt or occupy just one panel.
+        if not tracked and changed < 0.40 and motion > 0.0025:
+            motion = DanceDetector._localized_motion(previous, current, delta, motion)
+        if changed < 0.20 or motion <= 0.0025:
+            return motion
+
+        # A lighting change confined to a panel is approximately constant along
+        # one image axis. Require it to explain most of the observed difference.
+        for axis in (0, 1):
+            bias = np.median(delta, axis=axis, keepdims=True)
+            residual = float(np.abs(delta - bias).mean())
+            if residual < 0.30 * raw_diff:
+                return min(motion, residual)
+
+        # Estimate a single 2D shift from sparse anchors at full pixel resolution.
+        # Confirm on a separate dense grid over the common area. Local arm or
+        # torso motion should survive even if the background is also moving.
+        h, w = previous.shape
+        if changed < 0.60 or min(h, w) < 16:
+            return motion
+        radius = min(12, min(h, w) // 5)
+        side = 2 * radius + 1
+        windows = np.lib.stride_tricks.sliding_window_view(previous, (side, side))
+        sy, sx = max(1, windows.shape[0] // 6), max(1, windows.shape[1] // 8)
+        grid = windows[::sy, ::sx]
+        anchors = current[radius:-radius:sy, radius:-radius:sx]
+        errors = np.abs(grid - anchors[:, :, None, None]).mean(axis=(0, 1))
+        row, col = np.unravel_index(errors.argmin(), errors.shape)
+        dy, dx = int(row) - radius, int(col) - radius
+        if not (dy or dx):
+            if min(h, w) >= 48 and DanceDetector._zoom_matches(previous, current):
+                return 0.0
+            return motion
+        y0, y1 = max(0, -dy), min(h, h - dy)
+        x0, x1 = max(0, -dx), min(w, w - dx)
+        old = previous[y0+dy:y1+dy:4, x0+dx:x1+dx:4]
+        new = current[y0:y1:4, x0:x1:4]
+        residual = float(np.abs(old - new).mean()) / 255
+        if residual < 0.20 * raw_diff:
+            return min(motion, residual)
+        if min(h, w) >= 48 and DanceDetector._zoom_matches(previous, current):
+            return 0.0
+        return motion
+
     def ingest_frame(self, frame: Any, timestamp: float | None = None) -> None:
         """输入一帧 RGB 画面；调用 MediaPipe Pose 并更新运动量。"""
         if np is None:
@@ -717,24 +856,32 @@ class DanceDetector:
             rgb = rgb[..., :3]
         if not rgb.flags.writeable:
             rgb = rgb.copy()
-        gray = rgb.astype(np.float32).mean(axis=2)
+        gray = np.add(rgb[..., 0], rgb[..., 1], dtype=np.float32)
+        gray += rgb[..., 2]
+        gray /= 3.0
         small = gray[::4, ::4]
-        loop_feature = self._loop_feature(rgb)
+        loop_feature = self._loop_feature(gray)
         with self._lock:
             self._frame_delta = None
             previous = self._last_frame_gray
-            if previous is not None and previous.shape == small.shape:
-                delta = (small - previous) / 255.0
+            if previous is not None and previous.shape == gray.shape:
+                delta = (small - previous[::4, ::4]) / 255.0
                 raw_diff = float(np.abs(delta).mean())
                 if raw_diff >= CUT_FRAME_DIFF:
                     self._clear_pose_motion_locked()
                 else:
                     self._frame_delta = delta
-                    target = _ramp(raw_diff, 0.0025, 0.035)
+                    tracked = bool(
+                        self._last_pose and 0 <= timestamp - self._last_pose_time <= 1.8
+                    )
+                    motion = self._scene_motion(
+                        previous, gray, delta, raw_diff, tracked=tracked
+                    )
+                    target = _ramp(motion, 0.0025, 0.035)
                     self._motion_score = (
                         0.70 * self._motion_score + 0.30 * target
                     )
-            self._last_frame_gray = small
+            self._last_frame_gray = gray
             self._last_frame_time = timestamp
             if loop_feature is not None:
                 self._loop_features.append(loop_feature)
@@ -1720,6 +1867,7 @@ class DanceWatcher(threading.Thread):
                 if not gate.dancing
                 else "检测流重连中，继续等待跳舞"
             )
+        reading.gate_opening = gate.opening if reading.dancing else None
         return reading
 
     def _note_loop_state(self, detected: bool, period: float) -> None:

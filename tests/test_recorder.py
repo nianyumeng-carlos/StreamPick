@@ -112,6 +112,37 @@ class ReconnectMergeTests(unittest.TestCase):
             self.assertEqual(first.read_bytes(), b"AAA")
             run.assert_not_called()
 
+    def test_reader_start_failure_reaps_owned_ffmpeg(self):
+        import tempfile
+        from datetime import datetime
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "partial.flv"
+            path.write_bytes(b"preserve partial recording")
+            info = SimpleNamespace(title="test")
+            candidate = SimpleNamespace(url="synthetic", line=SimpleNamespace(headers={}, cdn="test"),
+                                        scheme="file")
+            for failure in ("construct", "start"):
+                with self.subTest(failure=failure):
+                    manager = Mock(ffmpeg_path=lambda: Path("ffmpeg"))
+                    session = RecorderSession(manager, "1", info)
+                    proc = Mock()
+                    proc.poll.return_value = None
+                    with patch("stream_pick.recorder.subprocess.Popen", return_value=proc), patch(
+                        "stream_pick.recorder.threading.Thread"
+                    ) as reader:
+                        target = reader if failure == "construct" else reader.return_value.start
+                        target.side_effect = RuntimeError("reader unavailable")
+                        with self.assertRaisesRegex(RuntimeError, "reader unavailable"):
+                            session._record_media(candidate, path, info, None, datetime.now(), 1,
+                                                  "test", GlobalSettings(min_free_mb=0))
+                    proc.stdin.write.assert_called_once_with(b"q\n")
+                    proc.wait.assert_called_once()
+                    proc.stdin.close.assert_called_once()
+                    proc.stderr.close.assert_called_once()
+                    manager.emit.assert_not_called()
+                    self.assertEqual(path.read_bytes(), b"preserve partial recording")
+
     def test_recording_diagnostics_hide_signed_urls(self):
         import io
         import tempfile

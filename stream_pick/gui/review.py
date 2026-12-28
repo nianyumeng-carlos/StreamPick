@@ -14,11 +14,14 @@ from PIL import Image, ImageOps, ImageTk
 
 from .. import clips
 from ..jobs import Plan
+from ..library import ScanStatus
 from ..media import clock_text
 from ..naming import human_size
 from ..review import catalog
+from ..start_reason import describe
 from .artwork import SKIES, landscape, rounded
 from .studio_ui import bar, button, label
+from .pending import PendingWindow
 from .theme import font, mono, ui
 from .widgets import truncate
 
@@ -32,11 +35,16 @@ class ReviewPage(tk.Frame):
         super().__init__(parent, bg=ui.CARD)
         self.app, self.manager = app, app.manager
         self.days = {}
+        self.scan_tip = "单击预览，双击切片"
+        self.pending_window = None
+        self.pending_items = []
+        self.pending_root = None
         self.day = self.album = None
         self.visible = self.loading = self.decoding = False
         self.cancel = threading.Event()
         self.messages = queue.Queue()
         self.checked = set()
+        self._excluded_paths = set()
         self.images = {}
         self.badges = {}
         self.wanted = self.backdrop = None
@@ -90,6 +98,9 @@ class ReviewPage(tk.Frame):
         self.hero = tk.Canvas(body, height=173, width=1, bg="#171b34", highlightthickness=0,
                               cursor="hand2")
         self.hero.pack(fill="x")
+        self.start_note = label(body, color=ui.MUTED, size=9, width=1, justify="left")
+        self.start_note.bind("<Configure>", lambda e: self.start_note.configure(wraplength=max(1, e.width - 8)))
+        self.start_note.pack(fill="x", pady=(5, 0))
         self.hero.bind("<Configure>", self._draw)
         self.hero.bind("<Button-1>", lambda _: self._cut())
         self.axis = tk.Canvas(body, height=54, bg=ui.CARD, width=1, highlightthickness=0, cursor="hand2")
@@ -97,12 +108,17 @@ class ReviewPage(tk.Frame):
         self.axis.bind("<Configure>", self._axis)
         self.axis.bind("<Button-1>", self._jump)
         tools = bar(body, pady=(3, 9))
-        self.all = button(tools, "全选", self._all)
-        self.clean = button(tools, "排除误录", self._clean)
-        button(tools, "刷新", self.refresh, "right")
+        self.selection_bar = tk.Frame(tools, bg=ui.CARD)
+        self.selection_bar.pack(side="left")
+        self.all = button(self.selection_bar, "全选", self._all)
+        self.clean = button(self.selection_bar, "排除误录", self._clean)
+        self.reload_button = button(tools, "刷新", self.refresh, "right")
         self.scan = button(tools, "扫描目录", lambda: self.refresh(True), "right")
+        self.pending = ttk.Button(tools, style="Active.TButton", cursor="hand2", command=self._pending)
         self.tip = label(tools, "单击预览，双击切片", ui.MUTED, 9, width=1)
         self.tip.pack(side="left", fill="x", expand=True, padx=9)
+        tools.bind("<Configure>", self._fit_tools)
+        self.selection_bar.bind("<Configure>", self._fit_tools)
 
         pane = tk.Frame(body, bg=ui.CARD)
         pane.pack(fill="both", expand=True)
@@ -143,6 +159,22 @@ class ReviewPage(tk.Frame):
             if self.timer:
                 self.after_cancel(self.timer)
 
+    def _fit_tools(self, *_):
+        tools = self.selection_bar.master
+        # Keep pending, scan and refresh reachable when the full row cannot fit.
+        needed = self.selection_bar.winfo_reqwidth() + self.reload_button.winfo_reqwidth() + self.scan.winfo_reqwidth() + 12
+        if self.pending.winfo_manager():
+            needed += self.pending.winfo_reqwidth() + 6
+        side = "top" if tools.winfo_width() < needed else "left"
+        if self.selection_bar.pack_info()["side"] != side:
+            self.selection_bar.pack_configure(side=side, anchor="w")
+
+    def _pending(self):
+        if self.pending_window and self.pending_window.winfo_exists():
+            self.pending_window.lift()
+        elif self.pending_items and not self.loading:
+            self.pending_window = PendingWindow(self, self.pending_root, self.pending_items)
+
     def on_show(self):
         self.visible = True
         self.refresh()
@@ -156,6 +188,7 @@ class ReviewPage(tk.Frame):
                 self.cancel.set()
             return
         self.loading = True
+        self.pending.configure(state="disabled")
         self.cancel.clear()
         self.tip.configure(text="正在扫描录制目录…" if scan else "正在读取录播…", fg=ui.MUTED)
         self.scan.configure(text="取消扫描" if scan else "扫描目录", state="normal" if scan else "disabled")
@@ -163,9 +196,12 @@ class ReviewPage(tk.Frame):
         def load():
             try:
                 lib = self.manager.library
+                root = self.manager.record_root()
+                status = ScanStatus()
                 if scan:
-                    lib.scan(self.manager.record_root(), self.manager.active_paths(), self.cancel)
-                self.messages.put(("catalog", catalog(lib.rows(), self.manager.active_paths())))
+                    lib.scan(root, self.manager.active_paths(), self.cancel, status=status)
+                days = catalog(lib.rows(), self.manager.active_paths(), status=status)
+                self.messages.put(("catalog", (days, root, lib.pending_items(root), status.warning)))
             except Exception as exc:
                 self.messages.put(("error", str(exc)))
         threading.Thread(target=load, daemon=True, name="review-index").start()
@@ -189,12 +225,25 @@ class ReviewPage(tk.Frame):
                 continue
             self.loading = False
             self.scan.configure(text="扫描目录", state="normal")
+            self.pending.configure(state="normal")
+            dialog = self.pending_window
             if kind == "error":
+                if dialog and dialog.winfo_exists():
+                    dialog.complete_reload(False)
                 self.tip.configure(text=result, fg=ui.RED)
                 continue
-            self.days = result
+            self.days, self.pending_root, self.pending_items, warning = result
+            if dialog and dialog.winfo_exists():
+                dialog.complete_reload(True)
+            if self.pending_items:
+                self.pending.configure(text=f"待复核 ({len(self.pending_items)})")
+                self.pending.pack(side="right", before=self.tip, padx=(0, 6))
+            else:
+                self.pending.pack_forget()
+            self._fit_tools()
+            self.scan_tip = warning or ("待复核可单独重试" if self.pending_items else "单击预览，双击切片")
             self.dates.configure(values=[str(d) for d in sorted(self.days, reverse=True)])
-            self.tip.configure(text="单击预览，双击切片", fg=ui.MUTED)
+            self.tip.configure(text=self.scan_tip, fg=ui.MUTED)
             self._day(self.day if self.day in self.days else max(self.days, default=date.today()), keep=True)
         if self.loading or self.decoding:
             self._schedule()
@@ -265,20 +314,27 @@ class ReviewPage(tk.Frame):
 
     def _album(self, album, keep):
         old = self.album
+        # Keep manual exclusions across empty/partial automatic refreshes.
+        # New recordings still default to selected. Explicit navigation resets the scope.
+        if not keep:
+            self._excluded_paths.clear()
+        elif old:
+            for i, entry in enumerate(old.entries):
+                if i in self.checked:
+                    self._excluded_paths.discard(entry.row["path"])
+                else:
+                    self._excluded_paths.add(entry.row["path"])
         self.album = album
-        self.tip.configure(text="单击预览，双击切片", fg=ui.MUTED)
+        self.tip.configure(text=self.scan_tip, fg=ui.MUTED)
         self.listing.delete(*self.listing.get_children())
         self.wanted = self.backdrop = None
         self.index = 0
         self.checked = set()
         if album:
             self.empty.place_forget()
-            self.checked = set(range(len(album.entries)))
+            self.checked = {i for i, entry in enumerate(album.entries)
+                            if entry.row["path"] not in self._excluded_paths}
             if keep and old and old.room == album.room and old.day == album.day:
-                selected = getattr(self, "_selected_paths", set())
-                previous = {e.row["path"] for e in old.entries}
-                self.checked = {i for i, e in enumerate(album.entries)
-                                if e.row["path"] in selected or e.row["path"] not in previous}
                 self.index = next((i for i, e in enumerate(album.entries)
                                    if e.row["path"] == self._last_path), 0)
             for i, entry in enumerate(album.entries):
@@ -291,6 +347,7 @@ class ReviewPage(tk.Frame):
                     duration(row["duration"]), flag, human_size(row["size"])))
             self._select(self.index)
         else:
+            self.start_note.configure(text="")
             self.empty.place(relx=.5, rely=.45, anchor="center")
             self._draw()
         self._summary()
@@ -305,6 +362,7 @@ class ReviewPage(tk.Frame):
         if self.album and ids:
             self.index = int(ids[0])
             row = self.album.entries[self.index].row
+            self.start_note.configure(text="本次会话开录 · " + describe(row.get("start_reason")))
             self._last_path = row["path"]
             self.wanted = (row["path"], row["stamp"], row["size"])
             self._decode()
@@ -423,7 +481,6 @@ class ReviewPage(tk.Frame):
         for i in range(len(entries)):
             self.listing.set(str(i), "check", "  ✓" if i in self.checked else "  —")
             self.listing.item(str(i), tags=() if i in self.checked else ("off",))
-        self._selected_paths = {entries[i].row["path"] for i in self.checked}
         n = len(self.checked)
         size = sum(entries[i].row["size"] for i in self.checked)
         self.all.configure(text="取消全选" if entries and n == len(entries) else "全选")

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import sqlite3
 import tkinter as tk
 from tkinter import messagebox, ttk
 
@@ -77,9 +78,11 @@ class JobsPage(tk.Frame):
         self.visible = False
 
     def _pause(self):
-        if not self.queue.error:
+        if self.queue.save_blocked:
+            self.queue.resume_save()
+        elif not self.queue.error:
             self.queue.paused = not self.queue.paused
-            self.refresh()
+        self.refresh()
 
     def refresh(self):
         if not self.visible:
@@ -89,7 +92,11 @@ class JobsPage(tk.Frame):
         if self.last == signature:
             return
         self.last = signature
-        self.pause.configure(text="继续队列" if q.paused else "完成当前后暂停" if q.current else "暂停队列")
+        if q.save_blocked:
+            self.pause.configure(text="重试保存" if q.current else "重试并继续")
+        else:
+            self.pause.configure(text="继续队列" if q.paused else "完成当前后暂停" if q.current else "暂停队列")
+        self.pause.configure(state="disabled" if q.error and not q.save_blocked else "normal")
         done = sum(j.state == "done" for j in q.jobs)
         failed = sum(j.state in ("failed", "interrupted") for j in q.jobs)
         self.stats.configure(text=f"{q.pending} 项待完成     /     {done} 项已完成     /     {failed} 项需处理")
@@ -143,7 +150,7 @@ class JobsPage(tk.Frame):
         self.detail.configure(text=(job.detail or job.plan.folder)[:290] if job else "",
                               fg=ui.RED if state == "failed" else ui.TEXT_SOFT)
         for button_, enabled in ((self.play, state == "done"), (self.reveal, state == "done"),
-                                 (self.cancel, state in ("waiting", "running")),
+                                 (self.cancel, state == "waiting" or (state == "running" and not self.queue.error)),
                                  (self.retry, state in ("cancelled", "failed", "interrupted")),
                                  (self.forget, bool(job) and state not in ("waiting", "running"))):
             button_.configure(state="normal" if enabled else "disabled")
@@ -166,5 +173,7 @@ class JobsPage(tk.Frame):
                 getattr(self.queue, action)(job)
                 self.last = None
                 self.refresh()
+        except sqlite3.Error:
+            messagebox.showerror("任务操作未完成", "队列写入未确认，请检查历史库后重试。", parent=self)
         except Exception as exc:
             messagebox.showerror("任务操作未完成", str(exc), parent=self)

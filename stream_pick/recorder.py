@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+import stat
 import subprocess
 import threading
 import time
@@ -18,7 +19,7 @@ from . import danmaku
 from .config import GlobalSettings, RoomConfig, normalize_proxy
 from .ffmpeg_utils import http_header_args
 from .huya import DEFAULT_UA, HUYA_HOME, StreamCandidate, build_candidates, pick_quality
-from .media import check_space, probe, safe_diagnostic
+from .media import _run_probe, check_space, probe, safe_diagnostic
 from .naming import reserve_path
 from .models import RoomInfo, SegmentResult
 from .naming import format_duration, human_size, make_room_directory, make_segment_path, unique_path
@@ -51,6 +52,77 @@ class SegmentOutcome:
     started: bool = False
     returncode: int | None = None
     stderr_tail: list[str] = field(default_factory=list)
+    unverified: bool = False
+    probe_unknown: bool = False
+
+    @property
+    def has_media(self) -> bool:
+        return self.size > 0 and not self.unverified
+
+
+# Bound only local decode checks, never live recording or exports.
+_FRAME_SLOTS = threading.BoundedSemaphore(2)
+# FFmpeg decode error threshold and AVERROR_INVALIDDATA (Windows returns a DWORD).
+_DECODE_ERRORS = {69, (-int.from_bytes(b"INDA", "little")) & 0xffffffff}
+
+
+def _has_decoded_frame(ffmpeg: Path | str, path: Path, cancel=None) -> bool | None:
+    """True 有帧，False 无帧或解码失败，None 工具或时间不足，留待重扫。"""
+    fmt = OUTPUT_FORMATS.get(path.suffix.lower().lstrip("."))
+    if not fmt:
+        return None
+    deadline = time.monotonic() + 3
+    if not _FRAME_SLOTS.acquire(blocking=False):
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or (cancel is not None and cancel.is_set()):
+                return None
+            if _FRAME_SLOTS.acquire(timeout=min(.1, remaining)):
+                break
+    try:
+        args = [str(ffmpeg), "-nostdin", "-v", "error", "-filter_threads", "1",
+                "-protocol_whitelist", "file", "-f", fmt, "-threads", "1", "-i", str(path),
+                "-map", "0:v:0?", "-map", "0:a:0?", "-frames:v", "1", "-frames:a", "1",
+                "-threads", "1"]
+        # Both attempts share the queue and execution budget. A null muxer alone
+        # can succeed on empty input, so require abort_on empty_output.
+        for output in (["-f", "framecrc", "pipe:1"], ["-abort_on", "empty_output", "-f", "null", "-"]):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return None
+            result = _run_probe(args + output, cancel, timeout=remaining, discard_errors=True)
+            if output[-1] == "pipe:1":
+                if any(line.partition(b",")[0].strip().isdigit() for line in result.stdout.splitlines()):
+                    return True
+                if result.returncode == 0:
+                    return False
+            elif result.returncode == 0:
+                return True
+            if (result.returncode & 0xffffffff) in _DECODE_ERRORS:
+                return False
+        return None
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    finally:
+        _FRAME_SLOTS.release()
+
+
+def _close_pipe(pipe: Any) -> None:
+    if pipe is not None:
+        try:
+            pipe.close()
+        except (OSError, ValueError):
+            pass
+
+
+def _remove_empty_reservation(path: Path) -> None:
+    """Keep changed or unreadable outputs, even when FFmpeg failed to start."""
+    try:
+        entry = path.lstat()
+        if stat.S_ISREG(entry.st_mode) and not entry.st_size:
+            path.unlink()
+    except OSError:
+        pass
 
 
 def build_ffmpeg_command(
@@ -198,6 +270,7 @@ class RecorderSession(threading.Thread):
         self._stop_event = threading.Event()
         self._stop_reason_code = ""
         self._info = initial_info
+        self.start_reason = None
         self._session_started_at = time.time()
         self._announced = False
         self._cover_started = False
@@ -264,7 +337,8 @@ class RecorderSession(threading.Thread):
         try:
             self.manager.library.record(Path(segment.path), self.room_id, self._info.streamer,
                                         segment.duration, segment.samples, segment.sensitivity, removed,
-                                        pins=segment.pins, started=segment.started_at)
+                                        pins=segment.pins, started=segment.started_at,
+                                        start_reason=self.start_reason)
         except Exception:
             log.exception("%s 历史索引写入失败，视频仍保留", self._label())
 
@@ -521,10 +595,22 @@ class RecorderSession(threading.Thread):
                 chat_stamp = track.close()
                 self._mark_current(_chat=None)
             self._mark_current(_phase="reconnecting")
-            if outcome.started:
+            if outcome.started and outcome.has_media:
                 self._start_cover_download(info, room_dir, start_dt.timestamp())
 
-            if outcome.size > 0:
+            warn_due = failures == 0 or (failures + 1) % 10 == 0
+            if outcome.unverified:
+                try:
+                    self.manager.library.mark_pending(path, "unknown" if outcome.probe_unknown else "frames")
+                except Exception:
+                    if warn_due:
+                        log.warning("%s 无法写入待复核状态，原文件已保留，扫描时可能重新收录", self._label())
+            if outcome.unverified and warn_due:
+                reason = ("本地校验未完成，可在每日回顾重新扫描" if outcome.probe_unknown
+                          else "未确认可解码的媒体帧")
+                log.warning("%s %s，原文件已保留，未计入录制（线路 %s）",
+                            self._label(), reason, candidate.line.cdn)
+            if outcome.has_media:
                 finished = SegmentResult(
                     path=str(path),
                     room_id=self.room_id,
@@ -595,7 +681,10 @@ class RecorderSession(threading.Thread):
                     self._stop_reason_code or "stopped", "录制已停止"
                 )
                 break
-            if outcome.outcome in ("duration_limit", "size_limit", "title_changed"):
+            # A local probe failure is not evidence of a bad CDN. Keep intentional
+            # splits and sustained live progress separate from empty/failed starts.
+            if (not outcome.unverified or outcome.probe_unknown) and outcome.outcome in (
+                    "duration_limit", "size_limit", "title_changed"):
                 failures = 0
                 if self._stop_event.is_set():
                     break
@@ -603,8 +692,10 @@ class RecorderSession(threading.Thread):
 
             # 已经录到数据后连接正常结束（部分 CDN 会定期断开 FLV 连接）
             # 视为正常断流，快速重连且不轮换线路；只有无数据的失败才退避。
-            normal_drop = outcome.outcome == "end" and outcome.size > 0
-            if normal_drop:
+            normal_drop = outcome.outcome == "end" and outcome.has_media
+            if outcome.probe_unknown and outcome.started and outcome.outcome == "end":
+                failures = 0
+            elif normal_drop:
                 if outcome.runtime >= 30:
                     log.warning("%s 直播流中断，已保存已录内容，准备重连", self._label())
                 else:
@@ -621,30 +712,26 @@ class RecorderSession(threading.Thread):
                             candidate.scheme,
                             f"：{outcome.stderr_tail[-1]}" if outcome.stderr_tail else "",
                         )
-                elif outcome.outcome == "stalled":
-                    log.warning(
-                        "%s 直播流超过 %s 秒没有新数据，准备重连（线路 %s）",
-                        self._label(),
-                        int(settings.stall_timeout),
-                        candidate.line.cdn,
-                    )
-                elif outcome.outcome == "end":
-                    if outcome.runtime >= 30:
-                        log.warning("%s 直播流中断，已保存已录内容，准备重连", self._label())
-                    elif failures == 0:
-                        tail = (
-                            outcome.stderr_tail[-1]
-                            if outcome.stderr_tail
-                            else "FFmpeg 提前退出"
-                        )
+                elif not outcome.unverified and outcome.outcome == "stalled":
+                    if outcome.has_media or warn_due:
                         log.warning(
-                            "%s 录制失败（线路 %s/%s）：%s",
+                            "%s 直播流超过 %s 秒没有新数据，准备重连（线路 %s）",
                             self._label(),
+                            int(settings.stall_timeout),
                             candidate.line.cdn,
-                            candidate.scheme,
-                            tail,
                         )
-                if outcome.runtime >= 30:
+                elif not outcome.unverified and outcome.outcome == "end" and warn_due:
+                    # 有数据的正常断流已由 normal_drop 处理。
+                    tail = outcome.stderr_tail[-1] if outcome.stderr_tail else "FFmpeg 提前退出"
+                    log.warning(
+                        "%s 录制失败，未写入数据（线路 %s/%s）：%s",
+                        self._label(),
+                        candidate.line.cdn,
+                        candidate.scheme,
+                        tail,
+                    )
+                # 默认无数据超时也是 30 秒。仅凭耗时清零会反复命中首条坏线路。
+                if outcome.has_media and outcome.runtime >= 30:
                     failures = 0
                 else:
                     failures += 1
@@ -680,7 +767,7 @@ class RecorderSession(threading.Thread):
     ) -> SegmentOutcome:
         ffmpeg_path = self.manager.ffmpeg_path()
         if ffmpeg_path is None:
-            path.unlink(missing_ok=True)
+            _remove_empty_reservation(path)
             return SegmentOutcome(outcome="fatal")
         cmd = build_ffmpeg_command(
             ffmpeg_path,
@@ -691,23 +778,6 @@ class RecorderSession(threading.Thread):
             proxy=normalize_proxy(settings.proxy),
             headers=candidate.line.headers or None,
         )
-        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
-        try:
-            proc = subprocess.Popen(
-                cmd,
-                stdin=subprocess.PIPE,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.PIPE,
-                creationflags=creationflags,
-            )
-        except OSError as exc:
-            path.unlink(missing_ok=True)
-            return SegmentOutcome(
-                outcome="start_failed",
-                stderr_tail=[str(exc)],
-                started=False,
-            )
-
         stderr_lines: deque[str] = deque(maxlen=30)
 
         def drain_stderr() -> None:
@@ -724,122 +794,151 @@ class RecorderSession(threading.Thread):
                         stderr_lines.append(safe_diagnostic(line))
             except Exception:  # noqa: BLE001
                 pass
+            finally:
+                # Only the reader closes its pipe. Closing from another thread can
+                # block behind a pending read if Windows refused to stop FFmpeg.
+                _close_pipe(proc.stderr)
 
-        stderr_thread = threading.Thread(
-            target=drain_stderr, name=f"ffmpeg-stderr-{self.room_id}", daemon=True
-        )
-        stderr_thread.start()
-
-        quality_label = quality.label if quality is not None else "服务器默认"
-        start_mono = time.monotonic()
-        self._mark_current(
-            _current_path=path,
-            _current_part=part,
-            _current_segment_title=segment_title,
-            _current_quality=quality_label,
-            _current_cdn=candidate.line.cdn,
-            _current_scheme=candidate.scheme,
-            _current_started_at=start_dt.timestamp(),
-            _current_size=0,
-            _segment_started_epoch=start_dt.timestamp(),
-        )
-        started = False
-        next_check = start_mono
-
-        def announce():
-            self._mark_current(_phase="recording")
-            self._announce_started(info, quality_label, candidate, path)
-            self.manager.emit("segment_started", room_id=self.room_id, part=part, path=str(path),
-                              title=segment_title, quality=quality_label, cdn=candidate.line.cdn)
-            if self.lead_in:
-                try:
-                    lead_path = reserve_path(path.with_name(f"{path.stem}-预录.ts"))
-                    with lead_path.open("wb") as handle:
-                        handle.writelines(self.lead_in)
-                except OSError as exc:
-                    log.warning("%s 无法保存预录：%s", self._label(), exc)
-                self.lead_in = ()
-
-        outcome = "end"
-        runtime = 0.0
-        size = 0
-        last_size = -1
-        last_growth = start_mono
-        while True:
-            now = time.monotonic()
-            runtime = now - start_mono
-            try:
-                size = path.stat().st_size
-            except OSError:
-                size = 0
-            if not started and size > 0 and self._media_seconds > 0:
-                announce()
-                started = True
-            if started and self._chat:
-                self._chat.enable(self.chat_enabled)
-            if now >= next_check:
-                next_check = now + 2
-                try:
-                    check_space(path.parent, settings.min_free_mb)
-                except OSError as exc:
-                    self.disk_blocked = True
-                    self._exit_reason = str(exc)
-                    log.error("%s %s", self._label(), exc)
-                    self.manager.emit("disk_blocked", reason=str(exc), room_id=self.room_id)
-                    outcome = "disk_full"
-                    break
-            if size != last_size:
-                if size > last_size:
-                    last_growth = now
-                last_size = size
-                with self._lock:
-                    self._current_size = size
-
-            if self._stop_event.is_set():
-                outcome = "stop"
-                break
-            if proc.poll() is not None:
-                outcome = "end"
-                break
-
-            latest_info = self._info_snapshot()
-            latest_title = (latest_info.title or "").strip()
-            if settings.split_on_title_change and latest_title and latest_title != segment_title:
-                outcome = "title_changed"
-                break
-            if settings.segment_minutes > 0 and self._prior_seconds + (self._media_seconds or runtime) >= settings.segment_minutes * 60:
-                outcome = "duration_limit"
-                break
-            if settings.segment_size_mb > 0 and self._prior_bytes + size >= settings.segment_size_mb * 1024 * 1024:
-                outcome = "size_limit"
-                break
-            if now - last_growth >= settings.stall_timeout:
-                outcome = "stalled"
-                break
-            self._stop_event.wait(0.25)
-
-        self._stop_process(proc)
+        reader = None
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
         try:
-            stderr_thread.join(timeout=2.0)
-        except Exception:  # noqa: BLE001
-            pass
+            proc = subprocess.Popen(
+                cmd,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                creationflags=creationflags,
+            )
+        except OSError as exc:
+            _remove_empty_reservation(path)
+            return SegmentOutcome(
+                outcome="start_failed",
+                stderr_tail=[str(exc)],
+                started=False,
+            )
+
+        try:
+            stderr_thread = threading.Thread(
+                target=drain_stderr, name=f"ffmpeg-stderr-{self.room_id}", daemon=True
+            )
+            stderr_thread.start()
+            reader = stderr_thread
+
+            quality_label = quality.label if quality is not None else "服务器默认"
+            start_mono = time.monotonic()
+            self._mark_current(
+                _current_path=path,
+                _current_part=part,
+                _current_segment_title=segment_title,
+                _current_quality=quality_label,
+                _current_cdn=candidate.line.cdn,
+                _current_scheme=candidate.scheme,
+                _current_started_at=start_dt.timestamp(),
+                _current_size=0,
+                _segment_started_epoch=start_dt.timestamp(),
+            )
+            started = False
+            next_check = start_mono
+
+            def announce():
+                self._mark_current(_phase="recording")
+                self._announce_started(info, quality_label, candidate, path)
+                self.manager.emit("segment_started", room_id=self.room_id, part=part, path=str(path),
+                                  title=segment_title, quality=quality_label, cdn=candidate.line.cdn)
+                if self.lead_in:
+                    try:
+                        lead_path = reserve_path(path.with_name(f"{path.stem}-预录.ts"))
+                        with lead_path.open("wb") as handle:
+                            handle.writelines(self.lead_in)
+                    except OSError as exc:
+                        log.warning("%s 无法保存预录：%s", self._label(), exc)
+                    self.lead_in = ()
+
+            outcome = "end"
+            runtime = 0.0
+            size = 0
+            last_size = -1
+            last_growth = start_mono
+            while True:
+                now = time.monotonic()
+                runtime = now - start_mono
+                try:
+                    size = path.stat().st_size
+                except OSError:
+                    size = 0
+                if not started and size > 0 and self._media_seconds > 0 and proc.poll() is None:
+                    announce()
+                    started = True
+                if started and self._chat:
+                    self._chat.enable(self.chat_enabled)
+                if now >= next_check:
+                    next_check = now + 2
+                    try:
+                        check_space(path.parent, settings.min_free_mb)
+                    except OSError as exc:
+                        self.disk_blocked = True
+                        self._exit_reason = str(exc)
+                        log.error("%s %s", self._label(), exc)
+                        self.manager.emit("disk_blocked", reason=str(exc), room_id=self.room_id)
+                        outcome = "disk_full"
+                        break
+                if size != last_size:
+                    if size > last_size:
+                        last_growth = now
+                    last_size = size
+                    with self._lock:
+                        self._current_size = size
+
+                if self._stop_event.is_set():
+                    outcome = "stop"
+                    break
+                if proc.poll() is not None:
+                    outcome = "end"
+                    break
+
+                latest_info = self._info_snapshot()
+                latest_title = (latest_info.title or "").strip()
+                if settings.split_on_title_change and latest_title and latest_title != segment_title:
+                    outcome = "title_changed"
+                    break
+                if settings.segment_minutes > 0 and self._prior_seconds + (self._media_seconds or runtime) >= settings.segment_minutes * 60:
+                    outcome = "duration_limit"
+                    break
+                if settings.segment_size_mb > 0 and self._prior_bytes + size >= settings.segment_size_mb * 1024 * 1024:
+                    outcome = "size_limit"
+                    break
+                if now - last_growth >= settings.stall_timeout:
+                    outcome = "stalled"
+                    break
+                self._stop_event.wait(0.25)
+        finally:
+            self._stop_process(proc, reader)
+
         try:
             size = path.stat().st_size
-        except OSError:
+            empty, unreadable = size == 0, False
+        except FileNotFoundError:
             size = 0
+            empty, unreadable = False, False
+        except OSError:
+            # 无法读取属性不等于文件为空，不能据此删除原件。
+            size = 0
+            empty, unreadable = False, True
         returncode = proc.poll()
         runtime = time.monotonic() - start_mono
         tail = list(stderr_lines)[-5:]
 
-        if not started and size > 0 and self._media_seconds > 0:
+        # An already requested stop still needs to verify its final segment.
+        # A stop arriving while validation runs should interrupt it promptly.
+        cancel = None if outcome == "stop" else self._stop_event
+        decoded = _has_decoded_frame(ffmpeg_path, path, cancel) if size > 0 else False
+        unverified = unreadable or (size > 0 and not decoded)
+        if not started and size > 0 and not unverified:
             announce()
             started = True
-        if size <= 0:
+        if empty:
             # 没有数据的失败尝试不保留空文件
-            try:
-                path.unlink(missing_ok=True)
-            except OSError:
-                pass
+            _remove_empty_reservation(path)
         if size > 0 and outcome in ("end", "stalled") and returncode not in (0, None):
             log.debug("%s FFmpeg 返回码 %s：%s", self._label(), returncode, " | ".join(tail[-2:]))
         return SegmentOutcome(
@@ -849,44 +948,44 @@ class RecorderSession(threading.Thread):
             started=started,
             returncode=returncode,
             stderr_tail=tail,
+            unverified=unverified,
+            probe_unknown=unreadable or decoded is None,
         )
 
-    def _stop_process(self, proc: subprocess.Popen) -> None:
-        if proc.poll() is None:
+    def _stop_process(self, proc: subprocess.Popen, reader: threading.Thread | None = None) -> None:
+        try:
+            try:
+                if proc.poll() is not None:
+                    return
+            except OSError:
+                pass
             try:
                 if proc.stdin is not None:
                     proc.stdin.write(b"q\n")
                     proc.stdin.flush()
             except (OSError, ValueError):
                 pass
-            try:
-                proc.wait(timeout=6.0)
-            except subprocess.TimeoutExpired:
+            for timeout, escalate in ((6.0, proc.terminate), (3.0, proc.kill)):
                 try:
-                    proc.terminate()
-                except OSError:
-                    pass
-                try:
-                    proc.wait(timeout=3.0)
-                except subprocess.TimeoutExpired:
+                    proc.wait(timeout=timeout)
+                    return
+                except (subprocess.TimeoutExpired, OSError):
                     try:
-                        proc.kill()
+                        escalate()
                     except OSError:
                         pass
-                    try:
-                        proc.wait(timeout=2.0)
-                    except subprocess.TimeoutExpired:
-                        pass
-        try:
-            if proc.stdin is not None:
-                proc.stdin.close()
-        except (OSError, ValueError):
-            pass
-        try:
-            if proc.stderr is not None:
-                proc.stderr.close()
-        except (OSError, ValueError):
-            pass
+            # Never validate, merge or remove a segment if exit is unconfirmed.
+            try:
+                proc.wait(timeout=2.0)
+            except (subprocess.TimeoutExpired, OSError):
+                # TimeoutExpired includes the entire FFmpeg command, including signed URLs.
+                raise RuntimeError("FFmpeg 退出状态无法确认，已保留原文件") from None
+        finally:
+            _close_pipe(proc.stdin)
+            if reader is None:
+                _close_pipe(proc.stderr)
+            else:
+                reader.join(timeout=2.0)
 
     # -------------------------------------------------- reconnect segment merge
     def _merge_reconnect_segments(self) -> None:

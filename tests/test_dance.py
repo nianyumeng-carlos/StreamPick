@@ -376,6 +376,69 @@ class DetectorTests(unittest.TestCase):
         self.assertIn("未检测到稳定的音乐节拍", reading.reason)
         detector.close()
 
+    def test_global_light_does_not_trigger_recording(self):
+        from types import SimpleNamespace
+        for phantom in (False, True):
+            detector = DanceDetector(enable_pose=False)
+            self.addCleanup(detector.close)
+            manager = SimpleNamespace(get_settings=GlobalSettings, get_room=lambda _: None)
+            watcher = DanceWatcher(manager, "test", SimpleNamespace(streamer="test"))
+            audio = _beat_audio_bytes()
+            for i in range(40):
+                t = 1 + i / 4
+                frame = np.full((126, 224, 3), 110 + (i % 2) * 16, dtype=np.uint8)
+                offset = i % 16 * 8000
+                detector.ingest_audio(audio[offset:offset + 8000], t)
+                detector.ingest_frame(frame, t)
+                if phantom:
+                    detector.ingest_pose(_upper_body(i*math.pi/2, animate=True, with_hips=True), t)
+                reading = watcher._make_gate_reading(detector, t, True)
+                self.assertFalse(reading.dancing)
+
+    def test_pan_and_local_motion_are_distinct(self):
+        previous = np.random.default_rng(9).uniform(70, 130, (32, 56)).astype(np.float32)
+        for axis in (0, 1):
+            current = np.roll(previous, -2, axis=axis)
+            delta = (current - previous) / 255
+            raw = float(np.abs(delta).mean())
+            self.assertLess(DanceDetector._scene_motion(previous, current, delta, raw), .0025)
+        current = previous + 14
+        current[8:24, 37:50] -= 90
+        delta = (current - previous) / 255
+        self.assertGreater(DanceDetector._scene_motion(previous, current, delta,
+                                                      float(np.abs(delta).mean())), .035)
+
+    def test_panel_flash_and_off_axis_camera(self):
+        rng = np.random.default_rng(55)
+        previous = rng.uniform(52, 152, (126, 224)).astype(np.float32)
+        for dx, dy in ((3, 0), (-4, 7), (2, -5)):
+            current = np.roll(previous, (dy, dx), axis=(0, 1))
+            delta = (current[::4, ::4] - previous[::4, ::4]) / 255
+            motion = DanceDetector._scene_motion(previous, current, delta, float(np.abs(delta).mean()))
+            self.assertLess(motion, .0025)
+        current = previous.copy()
+        current[:, 97:] += 22
+        for local in (False, True):
+            if local:
+                current[30:92, 109:165] -= 98
+            delta = (current[::4, ::4] - previous[::4, ::4]) / 255
+            motion = DanceDetector._scene_motion(previous, current, delta, float(np.abs(delta).mean()))
+            if local:
+                self.assertGreater(motion, .035)
+            else:
+                self.assertLess(motion, .0025)
+
+    def test_reused_gray_matches_original_loop_fingerprint(self):
+        detector = DanceDetector(enable_pose=False)
+        self.addCleanup(detector.close)
+        rng = np.random.default_rng(77)
+        for channels in (3, 4):
+            frame = rng.integers(0, 256, (126, 224, channels), dtype=np.uint8)
+            gray = frame[:, :, :3].astype(np.float32).mean(axis=2)
+            expected = gray.reshape(18, 7, 32, 7).mean(axis=(1, 3)) / 255
+            detector.ingest_frame(frame, 1.0)
+            np.testing.assert_array_equal(detector._loop_features[-1], expected)
+
     def test_static_frames_suppress_phantom_pose(self):
         detector = DanceDetector(enable_pose=False)
         detector.ingest_audio(_beat_audio_bytes())

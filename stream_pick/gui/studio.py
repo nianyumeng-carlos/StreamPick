@@ -4,6 +4,7 @@ from __future__ import annotations
 import io
 import os
 import queue
+import sqlite3
 import subprocess
 import tempfile
 import threading
@@ -17,7 +18,7 @@ from PIL import Image, ImageOps, ImageTk
 from .. import clips, compilation, danmaku
 from ..review import Entry, pin_ranges
 from ..timeline import Timeline
-from ..library import EXPORT_FOLDER
+from ..library import EXPORT_FOLDER, ScanStatus
 from ..media import HIDDEN, available, clock_text, parse_clock, probe
 from ..naming import human_size
 from .artwork import glyph
@@ -71,6 +72,9 @@ class Studio(tk.Frame):
         self.rows = []
         self.entries = []
         self._render_timer = None
+        self._render_generation = 0
+        self._restore = set()
+        self._restored = set()
         self._matches = []
         self.ranges = []
         self.cursor = 0.
@@ -309,7 +313,7 @@ class Studio(tk.Frame):
         if not dense:
             label(right, "导出格式", DARK.MUTED, 9).pack(side="bottom", anchor="w", pady=(5, 4))
         self.mode.bind("<<ComboboxSelected>>", lambda _: self._status(
-            ("精确模式重新编码，适合精细调整起止时间。", "快速复制不转码，实际起点可能提前到关键帧。",
+            ("精确模式重新编码，适合精细调整起止时间。", "快速复制可能多留开头和结尾。需要严格裁切时选精确剪辑。",
              "按原片时间顺序合成一个 MP4，原视频保持不变。")[self.mode.current()]))
 
     def _toggle_options(self):
@@ -462,33 +466,61 @@ class Studio(tk.Frame):
         pass
 
     def refresh(self, scan=False):
-        selected_paths = {self.rows[int(i)]["path"] for i in self.tree.selection()}
         root = self.manager.record_root()
+        status = ScanStatus()
+
         def work(report):
             active = self.manager.active_paths()
             if scan:
-                self.library.scan(root, active, self.cancel)
+                self.library.scan(root, active, self.cancel, status=status)
             rows = [r for r in self.library.rows() if Path(r["path"]) not in active
-                    and Path(r["path"]).is_file()]
+                    and status.visible(Path(r["path"]))]
             for row in rows:
                 row["chat"] = bool(danmaku.track_stamp(row["path"]))
-            return rows, [Entry.from_row(r) for r in rows], available(root)
+            try:
+                free = available(root)
+            except OSError:
+                free = None
+                status.warning = status.warning or "无法读取录制盘可用空间，请检查连接后重试。"
+            return rows, [Entry.from_row(r) for r in rows], free
+
         def show(result):
+            # Read the latest user choice, not a snapshot from before the background scan.
+            selected_paths = self._selection_paths()
             self.rows, self.entries, self.free = result
             self.tree.selection_remove(*self.tree.selection())
-            self._filter(preserve=selected_paths)
             self._status("选一条制作同日合集，或按 Ctrl / Shift 多选视频。双击单条进入智能切片。")
+            self._filter(preserve=selected_paths)
+            if status.warning:
+                self._status(status.warning, ui.RED)
         self._run("正在读取本地视频记录…", work, show)
 
+    def _sync_selection(self):
+        visible = {int(i) for i in self.tree.selection()}
+        if self._restore and visible != self._restored:
+            # The user changed the selection while later rows were not yet visible.
+            self._restore.clear()
+        return visible
+
+    def _selection_paths(self):
+        return {self.rows[i]["path"] for i in self._sync_selection() | self._restore}
+
     def _filter(self, *_, preserve=None):
+        if preserve is None:
+            preserve = self._selection_paths()
+        self._render_generation += 1
         if self._render_timer:
             self.after_cancel(self._render_timer)
             self._render_timer = None
         term = self.query.get().casefold().strip()
         category, today = self.filter.get(), datetime.now().date()
         self._matches = [i for i, e in enumerate(self.entries) if e.matches(term, category, today)]
-        self._restore = ({int(i) for i in self.tree.selection()} if preserve is None else
-                         {i for i in self._matches if self.rows[i]["path"] in preserve})
+        self._restore = {i for i in self._matches if self.rows[i]["path"] in preserve} if preserve else set()
+        self._restored.clear()
+        if len(preserve) > 1 and len(self._restore) != len(preserve):
+            # Never turn a partial multi-selection into a single-row same-day compilation.
+            self._restore.clear()
+            self._status("部分选中项已不在当前列表，请重新选择合集素材。")
         self.tree.delete(*self.tree.get_children())
         count = len(self._matches)
         size = sum(self.rows[i]["size"] for i in self._matches)
@@ -496,11 +528,17 @@ class Studio(tk.Frame):
             self.empty.place_forget()
         else:
             self.empty.place(relx=.5, rely=.5, anchor="center")
-        self.stats.configure(text=f"{count} 条录制    /    共 {human_size(size)}    /    录制盘可用 {human_size(getattr(self, 'free', 0))}")
-        self._render_batch(0)
+        free = getattr(self, "free", None)
+        space = human_size(free) if free is not None else "未知"
+        self.stats.configure(text=f"{count} 条录制    /    共 {human_size(size)}    /    录制盘可用 {space}")
+        self._render_batch(0, self._render_generation)
         self._select_feedback()
 
-    def _render_batch(self, start):
+    def _render_batch(self, start, generation):
+        if generation != self._render_generation:
+            return
+        if start and self._restore:
+            self._sync_selection()
         # A new filter cancels outstanding batches. Never block typing on a long Tk insert loop.
         self._render_timer = None
         batch = self._matches[start:start+150]
@@ -514,15 +552,17 @@ class Studio(tk.Frame):
             self.tree.insert("", "end", iid=str(idx), values=(
                 "★" if row["favorite"] else "", text, date.strftime("%Y-%m-%d %H:%M"),
                 human_size(row["size"]), "已标记" if row["marked"] else "待分析", row["feedback"]))
-        selected = [str(i) for i in batch if i in self._restore]
+        selected = self._restore.intersection(batch)
         if selected:
-            self.tree.selection_add(selected)
+            self._restore.difference_update(selected)
+            self._restored.update(selected)
+            self.tree.selection_add([str(i) for i in selected])
         end = start + len(batch)
         if end < len(self._matches):
-            self._render_timer = self.after(12, self._render_batch, end)
+            self._render_timer = self.after(12, self._render_batch, end, generation)
 
     def _selected(self, action):
-        if self.busy:
+        if self.busy or self._restore:
             return
         if len(self.tree.selection()) != 1:
             self._status("此操作需要单选一条录制")
@@ -533,10 +573,14 @@ class Studio(tk.Frame):
             self._status(str(exc), ui.RED)
 
     def _select_feedback(self, *_):
+        if self._restore:
+            self._sync_selection()
         selected = self.tree.selection()
-        n = len(selected)
+        n = 0 if self._restore else len(selected)
         self.single.configure(state="normal" if n == 1 else "disabled")
-        self.combine.configure(text=f"合成选中 · {n}" if n > 1 else ("同日合集" if n else "制作合集"))
+        label = f"合成选中 · {n}" if n > 1 else ("同日合集" if n else "选取文件")
+        self.combine.configure(text="恢复选择" if self._restore else label,
+                               state="disabled" if self._restore else "normal")
         self.feedback.configure(state="readonly" if n == 1 else "disabled")
         self.feedback.set((self.rows[int(selected[0])]["feedback"] if n == 1 else "") or "未标记")
 
@@ -547,9 +591,20 @@ class Studio(tk.Frame):
         value = self.feedback.get()
         self._selected(lambda p: self._mark(feedback="" if value == "未标记" else value))
 
+    def _change_record(self, item, **changes):
+        try:
+            self.library.change(item, **changes)
+        except sqlite3.Error as exc:
+            raise OSError("未能确认保存，请检查历史库是否可写后重试。") from exc
+
     def _mark(self, **changes):
-        self.library.change(self.rows[int(self.tree.selection()[0])], **changes)
+        try:
+            self._change_record(self.rows[int(self.tree.selection()[0])], **changes)
+        except Exception:
+            self._select_feedback()
+            raise
         self._filter()
+        self._status("录播信息已保存。", ui.GREEN)
 
     def _local_files(self):
         return filedialog.askopenfilenames(parent=self, title="选择录播视频（可多选）",
@@ -565,7 +620,7 @@ class Studio(tk.Frame):
             self.start_collection([{"path": p} for p in paths])
 
     def _compile(self):
-        if self.busy:
+        if self.busy or self._restore:
             return
         rows = [self.rows[int(i)] for i in self.tree.selection()]
         if not rows:
@@ -630,7 +685,7 @@ class Studio(tk.Frame):
         def load(report):
             media = probe(self.ffmpeg, path)
             item = self.library.item(path)
-            self.library.change(item, duration=media["duration"])
+            self._change_record(item, duration=media["duration"])
             return media, item
         self._run("正在读取媒体信息…", load, self._loaded)
 
@@ -727,7 +782,7 @@ class Studio(tk.Frame):
             self.item["samples"] = samples
             try:
                 ranges = self._suggest()
-                self.library.change(self.item, samples=samples, edits=ranges)
+                self._change_record(self.item, samples=samples, edits=ranges)
             except Exception:
                 self.item["samples"] = old
                 raise
@@ -782,7 +837,7 @@ class Studio(tk.Frame):
 
     def _store_pins(self, pins, index):
         try:
-            self.library.change(self.item, pins=pins)
+            self._change_record(self.item, pins=pins)
             self._show_pins(index)
             self._draw()
             self._status("打点已保存。可用「打点选项」从高光位置生成舞段。", ui.GREEN)
@@ -834,7 +889,7 @@ class Studio(tk.Frame):
             self._status("没有可撤销的标记修改。")
             return
         try:
-            self.library.change(self.item, edits=self.undo[-1])
+            self._change_record(self.item, edits=self.undo[-1])
             self._render(self.undo.pop())
             self._status("已恢复上一次的片段标记。", ui.GREEN)
         except Exception as exc:
@@ -856,7 +911,7 @@ class Studio(tk.Frame):
         self._status("请将橙色指针移到紫色片段内部，离两端至少 0.1 秒。")
 
     def _save(self, ranges):
-        self.library.change(self.item, edits=ranges)
+        self._change_record(self.item, edits=ranges)
         self._remember()
         self._render(ranges)
         self._status("标记已保存。重叠的片段会自动合并。", ui.GREEN)

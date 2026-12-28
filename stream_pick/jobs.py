@@ -4,12 +4,13 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 from . import compilation
 from .clips import normalize_ranges
 from .library import EXPORT_FOLDER
+from .media import source_revision
 from .naming import sanitize_component
 
 
@@ -33,7 +34,7 @@ class Plan:
         # Freeze manual order, source fingerprints, timestamps and edits at enqueue.
         rows = [dict(path=str(s.path), stamp=s.stamp, size=s.size, started=s.start.timestamp(),
                      chat_stamp=list(s.chat_stamp) if burn and s.chat_stamp else None,
-                     room=s.room, name=s.name, marks=list(map(list, s.marks)) if marked else [])
+                     source_revision=s.revision, room=s.room, name=s.name, marks=list(map(list, s.marks)) if marked else [])
                 for s in sources]
         return cls(rows, str(folder), name.strip(), marked, burn)
 
@@ -45,8 +46,30 @@ class Plan:
         if self.marked and any(not row.get("marks") for row in self.rows):
             raise ValueError("部分视频没有舞段，请先标记或选择完整录播")
 
+    def snapshot(self):
+        """Bind newly queued inputs before entering the SQLite write transaction."""
+        self.validate()
+        rows = []
+        for row in self.rows:
+            path = Path(row["path"])
+            stamp, size = row.get("stamp"), row.get("size")
+            if stamp is None or size is None:
+                try:
+                    stat = path.stat()
+                except OSError as exc:
+                    raise ValueError("原片暂不可用，请恢复后重试或重新选择。") from exc
+                stamp = stat.st_mtime_ns if stamp is None else stamp
+                size = stat.st_size if size is None else size
+            revision = source_revision(path, stamp, size)
+            if row.get("source_revision", revision) != revision:
+                raise ValueError("原片已变化，请重新选择后再加入队列。")
+            rows.append(dict(row, stamp=stamp, size=size, source_revision=revision))
+        return replace(self, rows=rows)
+
     def execute(self, manager, cancel, report):
         self.validate()
+        if not all(row.get("source_revision") for row in self.rows):
+            raise ValueError("旧任务缺少原片校验信息，请重新选择原片并新建任务。")
         ffmpeg = manager.ffmpeg_path()
         if not ffmpeg:
             raise ValueError("请先在设置中配置 FFmpeg")
@@ -73,6 +96,7 @@ class Job:
     plan: Plan
     state: str
     detail: str = ""
+    stored_plan: str = ""
 
 
 class ExportQueue:
@@ -83,6 +107,7 @@ class ExportQueue:
         self.progress = (0., "")
         self.jobs = []
         self.error = ""
+        self.save_blocked = False
         self.paused = False
         try:
             with manager.library.connect() as db:
@@ -92,10 +117,10 @@ class ExportQueue:
                               WHERE state='running'""")
                 for row in db.execute("SELECT * FROM exports ORDER BY id"):
                     self.jobs.append(Job(row["id"], Plan(**json.loads(row["plan"])),
-                                         row["state"], row["detail"]))
+                                         row["state"], row["detail"], row["plan"]))
             self.paused = any(j.state == "waiting" for j in self.jobs)
-        except (OSError, ValueError, TypeError, KeyError, sqlite3.Error) as exc:
-            self.error = f"无法读取导出队列，录制仍可使用。{exc}"
+        except (OSError, ValueError, TypeError, KeyError, sqlite3.Error):
+            self.error = "无法读取导出队列，请检查历史库后重新打开程序。录制仍可使用。"
             self.paused = True
 
     @property
@@ -106,20 +131,28 @@ class ExportQueue:
         if self.error:
             raise ValueError(self.error)
         added = []
-        with self.manager.library.connect() as db:
-            for plan in plans:
-                plan.validate()
+        snapshots = [plan.snapshot() for plan in plans]
+        with self.manager.library.connect(timeout=.25) as db:
+            for plan in snapshots:
                 if any(j.plan == plan and j.state in ("waiting", "running") for j in self.jobs + added):
                     continue
-                saved = db.execute("INSERT INTO exports(plan,state,detail) VALUES(?, 'waiting', '')",
-                                   (json.dumps(asdict(plan), ensure_ascii=False),))
-                added.append(Job(saved.lastrowid, plan, "waiting"))
+                raw = json.dumps(asdict(plan), ensure_ascii=False)
+                saved = db.execute("INSERT INTO exports(plan,state,detail) VALUES(?, 'waiting', '')", (raw,))
+                added.append(Job(saved.lastrowid, plan, "waiting", stored_plan=raw))
         self.jobs.extend(added)
         return len(added)
 
+    def _write_job(self, job, operation, args=()):
+        # SQLite may reuse a deleted row id. Verify the original serialized
+        # plan and state in the write itself, before altering the in-memory job.
+        with self.manager.library.connect(timeout=.25) as db:
+            changed = db.execute(operation + " WHERE id=? AND plan=? AND state=? AND detail=?",
+                                 (*args, job.id, job.stored_plan, job.state, job.detail))
+            if not changed.rowcount:
+                raise ValueError("队列记录已变化，请重新打开程序核对任务。")
+
     def _change(self, job, state, detail=""):
-        with self.manager.library.connect() as db:
-            db.execute("UPDATE exports SET state=?,detail=? WHERE id=?", (state, detail, job.id))
+        self._write_job(job, "UPDATE exports SET state=?,detail=?", (state, detail))
         job.state, job.detail = state, detail
 
     def stop(self, job):
@@ -138,8 +171,7 @@ class ExportQueue:
     def forget(self, job):
         if job.state in ("running", "waiting"):
             raise ValueError("请先取消该任务")
-        with self.manager.library.connect() as db:
-            db.execute("DELETE FROM exports WHERE id=?", (job.id,))
+        self._write_job(job, "DELETE FROM exports")
         self.jobs.remove(job)
 
     def _worker(self, plan):
@@ -154,7 +186,26 @@ class ExportQueue:
         except Exception as exc:
             self.outcome = ("failed", str(exc))
 
+    def resume_save(self):
+        if self.save_blocked:
+            self.error = ""
+            self.save_blocked = False
+            # Only retry a finished worker's result, never repeat the export.
+            self.paused = self.current is not None
+
     def tick(self):
+        if self.error:
+            return
+        try:
+            self._advance()
+        except ValueError as exc:
+            self.paused = True
+            self.error = str(exc)
+        except sqlite3.Error:
+            self.paused = self.save_blocked = True
+            self.error = "队列写入未确认，已暂停。请检查历史库后重试。"
+
+    def _advance(self):
         if self.current and not self.thread.is_alive():
             self._change(self.current, *self.outcome)
             self.current = self.thread = None
@@ -176,4 +227,4 @@ class ExportQueue:
         if self.current:
             self.cancel.set()
             self.thread.join()
-            self.tick()
+            self._advance()
