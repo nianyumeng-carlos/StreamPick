@@ -105,7 +105,7 @@
 | 1.4.6 | `3073df0` | 2026-12-22 | 停舞后继续录制默认 180 秒；期间恢复跳舞继续同一文件；旧配置 25 秒默认值自动迁移为 180 秒 |
 | 1.7.0 | `c8c1c08` | 2026-12-23 | 双栏工作台、深浅主题、录播库、智能切片、预录、房间参数、磁盘保护和重连修复 |
 
-GitHub 仓库：<https://github.com/nianyumeng-carlos/StreamPick>（前身名为 `HuyaRecorder`，已公开，MIT）。
+GitHub 仓库：<https://github.com/nianyumeng-carlos/StreamPick>（前身名为 `HuyaRecorder`，已公开；2026-12-29 起当前源码采用 MITNC-1.1，历史 MIT 发行版与第三方许可证不变，详见根目录 [LICENSE](LICENSE) 及 [README](README.md)）。
 
 ---
 

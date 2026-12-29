@@ -36,7 +36,7 @@
 
 一款面向 Windows 的多平台直播自动录播工具。产品形态参考 BililiveRecorder：添加直播间后定时检查开播状态，开播自动录制、下播自动停止，支持分段、断流重连、代理、系统托盘与命令行。1.1 版本新增“仅跳舞时录制”，1.2 版本在原有虎牙支持之上整合了斗鱼、B站、抖音、TikTok、YouTube、快手、小红书和 PandaTV（检测 + 停服提示）；1.3 版本正式更名为“拾流 / StreamPick”，1.3.1 版本启用全新的“双色行书”应用图标；1.4 版本把用户配置迁移到 `%APPDATA%\StreamPick\`，更新程序时不再丢失直播间列表；1.4.2 版本加强仅跳舞模式的人体关键点校验，避免把连麦分屏与近景聊天误判为跳舞；1.4.3 版本修复手动开始/停止按钮卡在“正在开始…”/“正在停止…”的问题；1.4.4 版本会在录制会话结束时自动合并断流重连产生的碎片，避免一段舞蹈被拆成多个视频；1.4.5 版本为仅跳舞模式增加画面运动佐证，避免空椅、吃饭等静态或半静态画面上的姿态误检触发录制；1.4.6 版本把停舞后的继续录制时间默认延长到 3 分钟，期间恢复跳舞会继续写入同一文件。
 
-[下载 Release](https://github.com/nianyumeng-carlos/StreamPick/releases) · [MIT License](LICENSE)
+[下载 Release](https://github.com/nianyumeng-carlos/StreamPick/releases) · [当前源码：MITNC-1.1](LICENSE)
 
 > 升级说明：配置格式兼容。从 1.4.0 起配置保存在 `%APPDATA%\StreamPick\config.json`；如果 `StreamPick.exe` 同目录仍有旧版 `config.json`，首次启动会自动复制迁移，并把相对录制目录固定到旧程序目录，已有录播文件不会改变位置。旧版 `HuyaRecorder` 的配置和开机自启项也会在首次启动时自动迁移；旧环境变量 `HUYA_RECORDER_CONFIG` 仍兼容，新名称是 `STREAM_PICK_CONFIG`。1.4.6 起旧配置中仍为 25 秒默认值的停舞确认时间会自动迁移为 180 秒，其他自定义值保持不变。
 
@@ -405,4 +405,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build.ps1
 
 ## 许可证
 
-本项目采用 [MIT License](LICENSE) 开源。
+自 2026-12-29 起，本仓库当前源码中由项目权利人有权重新许可的部分及后续版本采用 [MIT + No Capture License (MITNC-1.1)](LICENSE)（`LicenseRef-MITNC-1.1`）。这是源码可见许可，并非 OSI 认可的开源许可证；未被许可条款排除的主体仍享有 MIT 风格的使用、修改、分发与商用权利，具体条件以完整 LICENSE 为准。
+
+**历史版本不追溯变更：** 此前按 MIT 发布的版本（含 [v2.0.1](https://github.com/nianyumeng-carlos/StreamPick/tree/v2.0.1)）及已获授的 MIT 权利仍适用原许可。第三方代码、依赖及资源继续遵循其各自的许可证与版权声明，不受本项目许可变更影响。
+
+许可原文来源：[MITNC v1.1](https://github.com/the-shop/mitnc/blob/v1.1/LICENSE)。
